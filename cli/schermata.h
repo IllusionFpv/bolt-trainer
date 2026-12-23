@@ -249,8 +249,8 @@ private:
 
         const double part = state.steps ? (double)state.step / state.steps : 0;
         const double total = state.epochs ? (state.epoch + part) / state.epochs : 0;
-        std::string bars = "Totale " + Progress(lines.size(), 7, total, sixel::Blue, 22) + Format(" %3.0f%%   ", 100 * total);
-        bars += "Epoca " + Progress(lines.size(), 7 + 22 + 8 + 6, part, sixel::Cyan, 22) + Format(" %3.0f%%", 100 * part);
+        std::string bars = "Totale " + Progress(lines.size(), 7, total, sixel::VioletRamp, 22) + Format(" %3.0f%%   ", 100 * total);
+        bars += "Epoca " + Progress(lines.size(), 7 + 22 + 8 + 6, part, sixel::CyanRamp, 22) + Format(" %3.0f%%", 100 * part);
         lines.push_back(bars);
 
         std::string stats = Format("epoca %zu/%zu", state.epoch, state.epochs);
@@ -371,15 +371,28 @@ private:
 
     static std::string Gap(int columns) { return Format("\x1b[%dC", columns); }
 
-    std::string Progress(size_t line, size_t column, double fraction, uint8_t colour, int columns)
+    // Una barra nello stile della rete: binario sottile, riempimento sfumato dalle estremità tonde, una pallina in testa e
+    // una scintilla che la percorre (solo nelle viste che si ridisegnano spesso)
+    std::string Progress(size_t line, size_t column, double fraction, int ramp, int columns)
     {
         if (!graphics)
             return Bar(fraction, columns);
         sixel::Canvas canvas(columns * CellWidth, CellHeight);
-        canvas.Rect(0, 4, canvas.width, 12, sixel::Dim);
-        const int filled = (int)(std::clamp(fraction, 0.0, 1.0) * (canvas.width - 4));
-        canvas.Rect(2, 6, filled, 8, colour);
-        canvas.Rect(2, 6, filled, 2, sixel::White);
+        const double middle = CellHeight / 2.0, left = 10, right = canvas.width - 11;
+        const double head = left + std::clamp(fraction, 0.0, 1.0) * (right - left);
+        for (int x = (int)left; x <= (int)right; x++)
+            canvas.Dot(x, middle, 3.5, sixel::LightRamp, 0.14);
+        if (fraction > 0)
+        {
+            for (int x = (int)left; x <= (int)head; x++)
+                canvas.Dot(x, middle, 3.5, ramp, 0.35 + 0.65 * (x - left) / std::max(head - left, 1.0));
+            if (!details && (view == 0 || view == 3) && !last.paused)
+            {
+                const double pulse = std::fmod(std::chrono::duration<double>(painted.time_since_epoch()).count() * 0.7, 1.0);
+                canvas.Dot(left + pulse * (head - left), middle, 1.8, sixel::LightRamp, 0.9);
+            }
+        }
+        canvas.Ball(head, middle, 6, ramp, 1.0);
         return Place(line, column, canvas);
     }
 
