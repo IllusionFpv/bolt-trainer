@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// pnam_train JOB [--dati DIR] [--epochs N]     addestra il job (spec.json + fast-cpu-template.json). Scrive in JOB:
+//                                              member-0/model_parametric.pnam (il migliore) e pnam-resume.bin (a fine
+//                                              epoca); se il checkpoint c'e' gia', riprende da li'
+// pnam_train JOB [--dati DIR] --check DIR      esegue i passi di DIR/batches.txt e scrive grad1.f32 e params.f32
+//                                              (confronto col worker del ParaNAM Trainer: tests/compare_train.py)
+// pnam_train JOB [--dati DIR] --misura FILE    loudness e gain di un .pnam dello stesso job (tests/compare_export.py)
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <random>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "export.h"
+#include "gpu_a2.h"
+#include "job.h"
+
+using pnam::Vector;
+
+namespace
+{
+// Tutte le catture in un blocco solo: ogni file d'ingresso una volta, poi i bersagli
+struct Data
+{
+    Vector values;
+    std::vector<uint32_t> inputs, targets;    // inizio di ogni cattura nel blocco
+
+    void Add(const std::vector<pnam::Capture>& captures, std::map<std::pair<std::string, size_t>, std::vector<uint32_t>>& seen)
+    {
+        for (const pnam::Capture& capture : captures)
+        {
+            // Stesso file e stessa lunghezza: e' lo stesso ingresso se i campioni coincidono
+            auto& candidates = seen[{ capture.inputPath.string(), capture.input.size() }];
+            uint32_t at = UINT32_MAX;
+            for (uint32_t c : candidates)
+                if (std::equal(capture.input.begin(), capture.input.end(), values.begin() + c))
+                    at = c;
+            if (at == UINT32_MAX)
+            {
+                at = (uint32_t)values.size();
+                values.insert(values.end(), capture.input.begin(), capture.input.end());
+                candidates.push_back(at);
+            }
+            inputs.push_back(at);
+            targets.push_back((uint32_t)values.size());
+            values.insert(values.end(), capture.target.begin(), capture.target.end());
+        }
+    }
+};
+
+struct Window
+{
+    size_t capture, position;
+};
+
+class Trainer
+{
+public:
+    Trainer(pnam::Job& job, const pnam::fs::path& stimulusPath) :
+        job(job), stimulus(pnam::ReadWav(stimulusPath, job.sampleRate))
+    {
+        std::map<std::pair<std::string, size_t>, std::vector<uint32_t>> seen;
+        data.Add(job.train, seen);
+        data.Add(job.validation, seen);
+        data.values.resize(data.values.size() + job.frames + pnam::ReceptiveField);    // coda per le finestre finali
+
+        std::printf("Dati sulla GPU: %.0f MB per rete\n", data.values.size() * sizeof(float) / 1e6);
+        lite = std::make_unique<pnam::GpuA2<3>>(device, job.batch, job.frames, job.headScale[0]);
+        lite->SetData(data.values.data(), data.values.size());
+        full = std::make_unique<pnam::GpuA2<8>>(device, job.batch, job.frames, job.headScale[1]);
+        full->SetData(data.values.data(), data.values.size());
+    }
+
+    // Un aggiornamento su un batch di finestre di una sola cattura. gradients, se dato, riceve quelli dei parametri.
+    void Step(const Window* windows, Vector* gradients = nullptr, bool apply = true)
+    {
+        const size_t c = windows[0].capture;
+        const pnam::Capture& capture = job.train[c];
+        std::vector<size_t> starts(job.batch);
+        for (size_t w = 0; w < job.batch; w++)
+            starts[w] = data.inputs[c] + windows[w].position;
+        // bersaglio = ingresso + shift (in aritmetica a 32 bit, come negli shader)
+        const uint32_t shift = data.targets[c] - data.inputs[c] + (uint32_t)pnam::ReceptiveField;
+
+        std::vector<Vector*> params;
+        std::vector<std::vector<Vector>> perBranch(2);
+        std::vector<const Vector*> grads;
+        std::vector<double> rates;
+        const double audio = job.audioRate * std::pow(job.audioGamma,
+            job.isStatic ? (double)epoch : std::floor((double)updates / job.audioStepSize));
+        const double hyper = job.hyperRate * std::pow(job.hyperGamma, std::floor((double)updates / job.hyperStepSize));
+
+        for (size_t side = 0; side < 2; side++)
+        {
+            pnam::Branch& branch = job.branches[side];
+            auto t0 = std::chrono::steady_clock::now();
+            const Vector& weights = branch.Forward(capture.controls);
+            conditioner += Micro(t0);
+            Vector gradient(weights.size());
+            const double spectral = capture.synthetic ? 0.0 : job.mrstftWeight;
+
+            if (side == 0)
+                lite->Step(weights, starts.data(), shift, capture.mseScale, spectral, gradient, c, capture.emphScale, job.preEmphasis);
+            else
+                full->Step(weights, starts.data(), shift, capture.mseScale, spectral, gradient, c, capture.emphScale, job.preEmphasis);
+
+            t0 = std::chrono::steady_clock::now();
+            perBranch[side] = branch.Backward(gradient);
+            conditioner += Micro(t0);
+            for (size_t i = 0; i < branch.params.size(); i++)
+            {
+                params.push_back(&branch.params[i]);
+                grads.push_back(&perBranch[side][i]);
+                rates.push_back(i == 0 ? audio : hyper);
+            }
+        }
+
+        if (gradients)
+            for (const Vector* g : grads)
+                gradients->insert(gradients->end(), g->begin(), g->end());
+
+        const auto t1 = std::chrono::steady_clock::now();
+        if (!apply)
+            return;
+        // I pesi che non contano nell'uscita restano fermi: gradiente a zero prima, valore rimesso dopo (decadimento)
+        std::vector<float> kept;
+        for (size_t side = 0; side < 2; side++)
+            for (const auto& [from, to] : job.inactive[side])
+            {
+                std::fill(perBranch[side][0].begin() + from, perBranch[side][0].begin() + to, 0.0f);
+                kept.insert(kept.end(), job.branches[side].params[0].begin() + from, job.branches[side].params[0].begin() + to);
+            }
+        adam.Update(params, grads, rates, job.decay, job.clip);
+        auto value = kept.begin();
+        for (size_t side = 0; side < 2; side++)
+            for (const auto& [from, to] : job.inactive[side])
+            {
+                std::copy_n(value, to - from, job.branches[side].params[0].begin() + from);
+                value += to - from;
+            }
+        optimizer += Micro(t1);
+        updates++;
+    }
+
+    // ESR media delle validazioni, [Lite, Full]
+    std::pair<double, double> Validate()
+    {
+        double sum[2] = { 0, 0 };
+        size_t count = 0;
+
+        for (size_t v = 0; v < job.validation.size(); v++)
+        {
+            const pnam::Capture& capture = job.validation[v];
+            const size_t c = job.train.size() + v, length = capture.target.size() - pnam::ReceptiveField;
+            double energy = 0;
+            for (size_t i = pnam::ReceptiveField; i < capture.target.size(); i++)
+                energy += (double)capture.target[i] * capture.target[i];
+            if (energy == 0)
+                continue;
+            count++;
+
+            for (size_t side = 0; side < 2; side++)
+            {
+                const Vector& weights = job.branches[side].Forward(capture.controls);
+                Vector outputs(job.batch * job.frames);
+                std::vector<size_t> starts(job.batch);
+                double error = 0;
+
+                for (size_t first = 0; first < length; first += job.batch * job.frames)
+                {
+                    // le finestre oltre la fine ripetono l'ultima e non si contano
+                    for (size_t w = 0; w < job.batch; w++)
+                        starts[w] = data.inputs[c] + std::min(first + w * job.frames, (length - 1) / job.frames * job.frames);
+                    if (side == 0)
+                        lite->Predict(weights, starts.data(), outputs.data());
+                    else
+                        full->Predict(weights, starts.data(), outputs.data());
+
+                    for (size_t i = 0; i < job.batch * job.frames && first + i < length; i++)
+                    {
+                        const double d = (double)outputs[i] - capture.target[pnam::ReceptiveField + first + i];
+                        error += d * d;
+                    }
+                }
+                sum[side] += error / energy;
+            }
+        }
+        return { sum[0] / count, sum[1] / count };
+    }
+
+    // Uscita di un ramo alle manopole date per un ingresso qualunque
+    Vector Render(size_t side, const Vector& weights, const Vector& x)
+    {
+        const size_t rf = pnam::ReceptiveField, window = job.frames + rf;
+        Vector padded(rf + x.size() + job.batch * job.frames, 0.0f), inputs(job.batch * window), outputs(job.batch * job.frames), result(x.size());
+        std::copy(x.begin(), x.end(), padded.begin() + rf);
+
+        for (size_t first = 0; first < x.size(); first += job.batch * job.frames)
+        {
+            for (size_t w = 0; w < job.batch; w++)
+            {
+                const size_t at = std::min(first + w * job.frames, x.size());
+                std::copy_n(padded.begin() + at, window, inputs.begin() + w * window);
+            }
+            if (side == 0)
+                lite->Forward(weights, inputs.data(), outputs.data());
+            else
+                full->Forward(weights, inputs.data(), outputs.data());
+            std::copy_n(outputs.begin(), std::min(outputs.size(), x.size() - first), result.begin() + first);
+        }
+        return result;
+    }
+
+    // Loudness e gain di un ramo alle manopole di default
+    pnam::Level Measure(size_t side, const Vector& weights)
+    {
+        return pnam::Measure(stimulus, [&](const Vector& x)
+            {
+                Vector y = Render(side, weights, x);
+                for (float& value : y)
+                    value = (float)(value / job.normalization);    // statico: livello della cattura
+                return y;
+            });
+    }
+
+    void SaveCheckpoint(const pnam::fs::path& path) const
+    {
+        pnam::Writer out;
+        out.Value((uint64_t)0x31304d414e50);    // "PNAM01"
+        out.Value((uint64_t)epoch);
+        out.Value((uint64_t)updates);
+        out.Value((uint64_t)adam.step);
+        for (size_t side = 0; side < 2; side++)
+        {
+            for (const Vector& p : job.branches[side].params)
+                out.Floats(p);
+            out.Value(best[side].esr);
+            out.Value(best[side].epoch);
+            out.Value(best[side].level);
+            out.Floats(best[side].chunk);
+        }
+        for (const auto& [m, v] : adam.moments)
+        {
+            out.Floats(m);
+            out.Floats(v);
+        }
+        pnam::WriteAtomic(path, out.bytes);
+    }
+
+    void LoadCheckpoint(const pnam::fs::path& path)
+    {
+        pnam::Reader in;
+        std::ifstream file(path, std::ios::binary);
+        in.bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+
+        uint64_t magic = 0, done = 0, applied = 0, steps = 0;
+        in.Value(magic);
+        pnam::Require(magic == 0x31304d414e50, "checkpoint di un altro formato");
+        in.Value(done);
+        in.Value(applied);
+        in.Value(steps);
+        std::vector<size_t> sizes;
+        for (size_t side = 0; side < 2; side++)
+        {
+            for (Vector& p : job.branches[side].params)
+            {
+                in.Floats(p, p.size());
+                sizes.push_back(p.size());
+            }
+            in.Value(best[side].esr);
+            in.Value(best[side].epoch);
+            in.Value(best[side].level);
+            in.Floats(best[side].chunk);
+        }
+        adam.moments.clear();
+        for (size_t size : sizes)
+        {
+            std::pair<Vector, Vector> moment;
+            in.Floats(moment.first, size);
+            in.Floats(moment.second, size);
+            adam.moments.push_back(std::move(moment));
+        }
+        epoch = done;
+        updates = applied;
+        adam.step = steps;
+    }
+
+    // Tiene i pesi delle larghezze migliorate e riscrive il .pnam
+    bool Keep(const double (&esr)[2], const pnam::fs::path& pnamPath)
+    {
+        bool changed = false;
+        const Vector nominal = pnam::NominalControls(job.payload.at("config").value("params", pnam::Json::array()));
+
+        for (size_t side = 0; side < 2; side++)
+        {
+            if (!(esr[side] < best[side].esr))
+                continue;
+            pnam::Branch& branch = job.branches[side];
+            best[side] = { esr[side], epoch, pnam::Chunk(branch, job.headScale[side]), Measure(side, branch.Forward(nominal)) };
+            changed = true;
+        }
+        if (changed && best[0].epoch && best[1].epoch)
+            pnam::WriteAtomic(pnamPath, pnam::BuildPnam(job, best, "pnam_train (" + DeviceName() + ")"));
+        return changed;
+    }
+
+    void Train(size_t epochs, const pnam::fs::path& jobDir)
+    {
+        const pnam::fs::path checkpoint = jobDir / "pnam-resume.bin", pnamPath = jobDir / "member-0" / (job.isStatic ? "model.nam" : "model_parametric.pnam");
+        if (pnam::fs::exists(checkpoint))
+        {
+            LoadCheckpoint(checkpoint);
+            std::printf("Ripresa dall'epoca %zu (migliore Full %.6f all'epoca %llu)\n", epoch, best[1].esr, (unsigned long long)best[1].epoch);
+        }
+
+        while (epoch < epochs)
+        {
+            std::mt19937 rand(job.seed + (uint32_t)epoch * 1009);
+            std::vector<std::vector<Window>> batches;
+
+            for (size_t c = 0; c < job.train.size(); c++)
+            {
+                const size_t size = job.train[c].input.size();
+                std::vector<Window> windows;
+                for (size_t at = 0; at + pnam::ReceptiveField + job.frames <= size; at += job.frames)
+                    windows.push_back({ c, at });
+                std::shuffle(windows.begin(), windows.end(), rand);
+                for (size_t first = 0; first + job.batch <= windows.size(); first += job.batch)
+                    batches.emplace_back(windows.begin() + first, windows.begin() + first + job.batch);
+            }
+            std::shuffle(batches.begin(), batches.end(), rand);
+            if (order.is_open())    // "cattura posizione..." per batch, un'epoca dopo l'altra
+                for (auto& batch : batches)
+                {
+                    std::string line;
+                    std::getline(order, line);
+                    std::istringstream in(line);
+                    size_t capture = 0, position = 0, n = 0;
+                    in >> capture;
+                    while (n < batch.size() && in >> position)
+                        batch[n++] = { capture, position };
+                    pnam::Require(n == batch.size(), "--ordine: righe mancanti o corte");
+                }
+
+            const auto begin = std::chrono::steady_clock::now();
+            for (const auto& batch : batches)
+                Step(batch.data());
+            const auto middle = std::chrono::steady_clock::now();
+            const auto [esrLite, esrFull] = Validate();
+            epoch++;
+            const bool improved = Keep({ esrLite, esrFull }, pnamPath);
+            SaveCheckpoint(checkpoint);
+            const auto end = std::chrono::steady_clock::now();
+
+            const double training = std::chrono::duration<double>(middle - begin).count();
+            std::printf("Epoca %zu/%zu: %zu passi, %.1f it/s, %.1f s + validazione %.1f s | ESR Full=%.6f Lite=%.6f%s\n", epoch, epochs,
+                batches.size(), batches.size() / training, training, std::chrono::duration<double>(end - middle).count(), esrFull, esrLite,
+                improved ? " (migliore)" : "");
+            PrintProfile(training, batches.size());
+            std::fflush(stdout);
+        }
+    }
+
+    // Microsecondi per passo, dall'inizio dell'ultima epoca
+    void PrintProfile(double seconds, size_t steps)
+    {
+        double accounted = conditioner + optimizer;
+        std::printf("  profilo (us per passo): totale %.0f | ipernetwork %.0f | Adam %.0f", seconds * 1e6 / steps, conditioner / steps, optimizer / steps);
+        auto print = [&](const char* name, pnam::StepTimes& t)
+            {
+                accounted += t.write + t.record + t.submit + t.read;
+                std::printf("\n    %s: scrittura %.0f, registrazione %.0f, invio e attesa %.0f (GPU %.0f), lettura %.0f", name, t.write / steps,
+                    t.record / steps, t.submit / steps, t.gpu / steps, t.read / steps);
+                t = {};
+            };
+        print("Lite", lite->times);
+        print("Full", full->times);
+        std::printf("\n    resto %.0f\n", (seconds * 1e6 - accounted) / steps);
+        conditioner = optimizer = 0;
+    }
+
+    std::ifstream order;
+
+    std::string DeviceName() const { return device.GetName(); }
+
+private:
+    pnam::Job& job;
+    Data data;
+    gpugrad::GpuDevice device;
+    std::unique_ptr<pnam::GpuA2<3>> lite;
+    std::unique_ptr<pnam::GpuA2<8>> full;
+    pnam::Adam adam;
+    size_t updates = 0, epoch = 0;
+    pnam::Best best[2];
+    Vector stimulus;
+    double conditioner = 0, optimizer = 0;
+
+    static double Micro(std::chrono::steady_clock::time_point from)
+    {
+        return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - from).count();
+    }
+};
+
+void WriteFloats(const pnam::fs::path& path, const Vector& values)
+{
+    std::ofstream(path, std::ios::binary).write((const char*)values.data(), (std::streamsize)(values.size() * sizeof(float)));
+}
+
+void Check(pnam::Job& job, Trainer& trainer, const pnam::fs::path& dir)
+{
+    std::ifstream file(dir / "batches.txt");
+    std::string line;
+    Vector first;
+    bool isFirst = true;
+    // Con un file "gradienti" in DIR: nessun aggiornamento, in grad1.f32 il gradiente di ogni riga
+    const bool only = pnam::fs::exists(dir / "gradienti");
+
+    while (std::getline(file, line))
+    {
+        std::istringstream in(line);
+        size_t capture, position;
+        std::vector<Window> windows;
+        in >> capture;
+        while (in >> position)
+            windows.push_back({ capture, position });
+        if (windows.size() != job.batch)
+            throw std::runtime_error("batches.txt: righe con un numero di finestre diverso dal batch");
+        trainer.Step(windows.data(), isFirst || only ? &first : nullptr, !only);
+        isFirst = false;
+    }
+
+    Vector params;
+    for (size_t side = 0; side < 2; side++)
+        for (const Vector& p : job.branches[side].params)
+                params.insert(params.end(), p.begin(), p.end());
+    WriteFloats(dir / "grad1.f32", first);
+    WriteFloats(dir / "params.f32", params);
+}
+
+// Carica i pesi di un .pnam di questo job e stampa loudness e gain di ogni larghezza
+void Report(const pnam::Job& job, Trainer& trainer, const pnam::fs::path& path)
+{
+    pnam::Json payload = pnam::ReadJson(path);
+    const pnam::Json shapes = pnam::ReadJson(job.templatePath).at("shapes");
+    for (size_t side = 0; side < 2; side++)
+    {
+        float headScale = 0;
+        pnam::Branch branch = pnam::LoadBranch(payload, side, shapes, headScale);
+        const pnam::Level level = trainer.Measure(side, branch.Forward(pnam::NominalControls(payload.at("config").at("params"))));
+        std::printf("MISURA %zu %.10f %.10f\n", side, level.loudness, level.gain);
+    }
+}
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 2)
+    {
+        std::fprintf(stderr, "uso: pnam_train JOB [--dati DIR] [--epochs N] [--check DIR] [--misura FILE] [--ordine FILE]\n");
+        return 2;
+    }
+
+    try
+    {
+        pnam::fs::path dataDir, checkDir, measure, orderPath;
+        size_t epochs = 0;
+        for (int i = 2; i + 1 < argc; i += 2)
+        {
+            const std::string option = argv[i];
+            if (option == "--dati")
+                dataDir = argv[i + 1];
+            else if (option == "--check")
+                checkDir = argv[i + 1];
+            else if (option == "--misura")
+                measure = argv[i + 1];
+            else if (option == "--ordine")
+                orderPath = argv[i + 1];
+            else if (option == "--epochs")
+                epochs = std::stoul(argv[i + 1]);
+            else
+                throw std::runtime_error("opzione sconosciuta: " + option);
+        }
+
+        pnam::Job job = pnam::LoadJob(argv[1], dataDir);
+        Trainer trainer(job, pnam::fs::path(argv[0]).parent_path() / "loudness_input.wav");
+        std::printf("%s: %zu catture, %zu validazioni, batch %zu, NY %zu\n", trainer.DeviceName().c_str(), job.train.size(),
+            job.validation.size(), job.batch, job.frames);
+
+        if (!checkDir.empty())
+            Check(job, trainer, checkDir);
+        else if (!measure.empty())
+            Report(job, trainer, measure);
+        else
+        {
+            if (!orderPath.empty())
+                trainer.order.open(orderPath);
+            trainer.Train(epochs ? epochs : job.epochs, argv[1]);
+        }
+    }
+    catch (const std::exception& e)
+    {
+        std::fprintf(stderr, "errore: %s\n", e.what());
+        return 1;
+    }
+}

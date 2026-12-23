@@ -1,0 +1,40 @@
+# Trainer snello
+
+Addestratore C++ per i NAM parametrici (HyperA2), senza torch: `docs/studio.md`, "Trainer snello". GPL-3.0-only (il modello
+A2 viene da nam-cpu-trainer di Mike Oliphant); `deps/cpugrad` è MIT.
+
+- `core/a2.h`: l'A2 sul backend di cpugrad. `core/gpu_a2.h`: sulla GPU, pesi scritti a ogni passo e gradienti riletti
+  (ordine dei file `.nam`); `Forward`/`Backward` e `Step` (passo intero in un solo invio, MSE + MRSTFT).
+- `tests/`: `a2_step` + `compare_engine.py` (contro il motore Vulkan del ParaNAM Trainer, col suo Python), `a2_bench` (it/s).
+
+Serve: Visual Studio 2022, LLVM (`C:\Program Files\LLVM`), Vulkan SDK.
+
+```
+git submodule update --init --recursive
+trainer\build.cmd                       # in %USERPROFILE%\vstomp_lavoro\trainer\build
+python trainer\tests\compare_engine.py %USERPROFILE%\vstomp_lavoro\trainer\build\a2_step.exe
+%USERPROFILE%\vstomp_lavoro\trainer\build\a2_bench.exe 1000
+```
+
+**cpugrad è modificato**: la MRSTFT sulla GPU ha anche la convergenza spettrale (tre kernel in più). La modifica sta in
+`patches/cpugrad-pnam.patch`; dopo un clone: `git -C trainer/deps/cpugrad apply ../../patches/cpugrad-pnam.patch`.
+Non ancora in un fork (serve il via dell'utente) né proposta a monte.
+
+- `core/hypernet.h` (ipernetwork e Adam come nel worker), `core/job.h` (spec.json + template + WAV), `core/export.h`
+  (.pnam, .nam, loudness e gain, checkpoint), `cli/pnam_train.cpp`.
+- `tests/compare_train.py` (gradienti e parametri contro il worker), `tests/compare_export.py` (loudness e gain),
+  `tests/make_static_job.py` (job statico da una coppia di WAV, con la ricetta dell'app).
+- `tests/guarda.py NOME=FILE.log ...`: durante un confronto, epoca, velocità ed ESR di ogni trainer, ogni secondo.
+
+```
+pnam_train CARTELLA_JOB --dati CARTELLA_WAV [--epochs 100]
+python trainer\tests\compare_train.py pnam_train.exe CARTELLA_JOB CARTELLA_WAV
+```
+
+Scrive in CARTELLA_JOB: `member-0/model_parametric.pnam` (o `model.nam`) e `pnam-resume.bin` (riprende da lì): usare una
+copia del job, non quello di ParaNAM.
+
+Sa fare: HyperA2 e A2 statico (packed), loss mse e dual_file_esr, Adam, scelta del migliore per validazione. Il resto lo
+rifiuta. Manca: avanzamento e comandi (progress.json, command.json), creazione dei pesi iniziali (oggi dal template di
+ParaNAM), `train_esr` nei metadati. `resources/loudness_input.wav` viene da neural-amp-modeler (MIT).
+
