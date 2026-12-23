@@ -875,6 +875,16 @@ private:
             change.push_back(std::fabs(previous[i] - older[i]));
         for (float c : change)
             changeScale = std::max(changeScale, c);
+        // "cambiati di più": oltre questa soglia sta il 10% che si è mosso di più nell'ultima epoca. Misurata sul cambiamento
+        // più grande di sempre (changeScale) dopo le prime epoche non ci arriverebbe più nessuno
+        changedMost = 0;
+        if (!change.empty())
+        {
+            std::vector<float> sorted = change;
+            const auto tenth = sorted.begin() + sorted.size() * 9 / 10;
+            std::nth_element(sorted.begin(), tenth, sorted.end());
+            changedMost = *tenth;
+        }
 
         if (graphics)
         {
@@ -957,9 +967,10 @@ private:
                     canvas.Set(x, j, (uint8_t)(ramp + 2 + (int)(3 * depth + 5 * light)));
 
                 const float most = moved[(int)std::lround(at)];
-                const bool changed = most > 0 && changeScale > 0 && 1 + std::log2(most / changeScale) / 7 > 0.8;
-                const int line = changed && light > 0.15 ? sixel::LightRamp : ramp;
-                const int level = std::min(15, 6 + (int)(6 * depth + 8 * light));
+                const bool changed = most > 0 && most > changedMost;
+                const int line = changed ? sixel::LightRamp : ramp;
+                const int level = changed ? 11 + (int)std::lround(4 * std::sin(now * 4 + l * 0.5))
+                    : std::min(15, 6 + (int)(6 * depth + 8 * light));
                 const int lines_ = (int)std::fabs(y - before) + 1;
                 for (int k = 1; k <= lines_; k++)
                     canvas.Set(x, (int)std::lround(before + (y - before) * k / lines_), (uint8_t)(line + level));
@@ -970,7 +981,7 @@ private:
         }
 
         lines.push_back(std::string("Pesi ") + net.name + ": " + Amber + "positivi in su" + Plain + ", " + Blue + "negativi in giù" + Plain
-            + "  ·  in bianco i cambiati");
+            + "  ·  in bianco i più cambiati");
         const std::string gap = Place(lines.size(), Left, canvas);
         for (int r = 0; r < rows; r++)
         {
@@ -1004,8 +1015,8 @@ private:
                 for (int from = 0; from < channels; from++)
                 {
                     const size_t at = mix + (size_t)to * channels + from;
-                    const double t = at < change.size() && change[at] > 0 && changeScale > 0 ? 1 + std::log2(change[at] / changeScale) / 7 : 0;
-                    gap.push_back({ l, from, to, weights[at], (float)std::clamp(t, 0.0, 1.0) });
+                    const bool moved = at < change.size() && change[at] > 0 && change[at] > changedMost;
+                    gap.push_back({ l, from, to, weights[at], moved ? 1.0f : 0.0f });
                     top = std::max(top, std::fabs(weights[at]));
                 }
             std::sort(gap.begin(), gap.end(), [](const Link& a, const Link& b) { return std::fabs(a.value) > std::fabs(b.value); });
@@ -1059,7 +1070,7 @@ private:
         }
 
         lines.push_back(std::string("Rete ") + net.name + ": " + Amber + "positivi" + Plain + ", " + Blue + "negativi" + Plain
-            + "  ·  lampo bianco = cambiati nell'ultima epoca");
+            + "  ·  lampo bianco = i più cambiati");
         const std::string gap = Place(lines.size(), 0, canvas);
         for (int r = 0; r < rows; r++)
             lines.push_back(gap);
@@ -1718,7 +1729,7 @@ private:
     bool details = false;
     size_t selected = 0;
     std::vector<float> previous, older;
-    float changeScale = 0;
+    float changeScale = 0, changedMost = 0;
     std::chrono::steady_clock::time_point painted{};
     std::chrono::steady_clock::time_point moved = std::chrono::steady_clock::now();
     double flown = 0, clock = 0;
