@@ -117,13 +117,15 @@ void Picture(pnam::Screen& screen, pnam::Job& job)
         knob.value = knob.nominal;
         net.knobs.push_back(knob);
     }
-    net.read = [&branch, specs](const std::vector<double>& values, std::vector<float>& weights, std::vector<float>& hidden)
+    const auto own = std::make_shared<pnam::Branch>(branch);    // il disegno gira su un altro filo
+    net.sync = [own, &branch] { own->params = branch.params; };
+    net.read = [own, specs](const std::vector<double>& values, std::vector<float>& weights, std::vector<float>& hidden)
         {
             pnam::Json named = pnam::Json::object();
             for (size_t i = 0; i < values.size(); i++)
                 named[specs[i].at("name").get<std::string>()] = values[i];
-            weights = branch.Forward(pnam::Controls(named, specs));
-            hidden = branch.Inputs().size() > 1 ? branch.Inputs()[1] : std::vector<float>();
+            weights = own->Forward(pnam::Controls(named, specs));
+            hidden = own->Inputs().size() > 1 ? own->Inputs()[1] : std::vector<float>();
         };
 }
 
@@ -488,6 +490,7 @@ public:
                 if (request.empty())
                     return false;
                 control.Write({ { "status", request == "pause" ? "paused" : "stopped" }, { "eta", nullptr }, { "batch_fraction", 0 } });
+                screen.Close();
                 std::printf("%s dopo l'epoca %zu\n", request == "pause" ? "In pausa" : "Fermato", epoch);
                 return true;
             };
@@ -569,7 +572,7 @@ public:
                     view.step = done + 1;
                     view.speed = speed;
                     view.eta = ((double)(epochs - epoch) * batches.size() - (done + 1)) / speed;
-                    screen.Draw(view);
+                    screen.Update(view);
                     reported = now;
                 }
             }
@@ -601,12 +604,15 @@ public:
             view.step = 0;
             view.speed = batches.size() / training;
             view.eta = (double)(epochs - epoch) * seconds;
-            if (job.active[1])
-                screen.full.history.push_back(esrFull);
-            if (job.active[0])
-                screen.lite.history.push_back(esrLite);
-            screen.full.best = best[1].esr, screen.full.bestEpoch = (size_t)best[1].epoch;
-            screen.lite.best = best[0].esr, screen.lite.bestEpoch = (size_t)best[0].epoch;
+            {
+                const auto lock = screen.Lock();
+                if (job.active[1])
+                    screen.full.history.push_back(esrFull);
+                if (job.active[0])
+                    screen.lite.history.push_back(esrLite);
+                screen.full.best = best[1].esr, screen.full.bestEpoch = (size_t)best[1].epoch;
+                screen.lite.best = best[0].esr, screen.lite.bestEpoch = (size_t)best[0].epoch;
+            }
             screen.Snapshot();
             screen.Draw(view);
             control.Write({ { "batches_completed", batches.size() }, { "batch_fraction", 1 },
@@ -614,6 +620,7 @@ public:
                 { "export", best[primary].epoch ? pnam::Json(pnam::Utf8(pnamPath)) : pnam::Json() } });
         }
         control.Write({ { "status", "completed" }, { "eta", 0 } });
+        screen.Close();
         if (screen)
             std::printf("Finito. Il migliore e' in %s\n", pnam::Utf8(pnamPath).c_str());
     }
@@ -814,6 +821,7 @@ void Watch(const pnam::fs::path& dir)
         }
         else
         {
+            const auto lock = screen.Lock();
             screen.info[0] = "scheda: " + p.value("device_name", "?") + "   (in osservazione)";
             auto number = [&](const char* key) { return p.contains(key) && p[key].is_number() ? p[key].get<double>() : 0.0; };
             const std::string status = p.value("status", "");

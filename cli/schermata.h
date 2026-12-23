@@ -7,11 +7,13 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <mutex>
 #include <thread>
 #include <string>
 #include <utility>
@@ -27,6 +29,7 @@
 #include <windows.h>
 #else
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
@@ -35,6 +38,8 @@
 
 namespace pnam
 {
+// Disegno e tastiera stanno su un filo loro, così l'addestramento non si ferma a fare immagini: gli lascia lo stato
+// (Draw, Update) e una copia dei pesi (Tick), e non aspetta mai un disegno in corso
 class Screen
 {
 public:
@@ -74,6 +79,8 @@ public:
         std::function<std::vector<float>(const std::vector<float>& weights, const std::vector<float>& input)> play;
         // hidden = uscita del primo strato nascosto dell'ipernetwork
         std::function<void(const std::vector<double>& values, std::vector<float>& weights, std::vector<float>& hidden)> read;
+        // aggiorna la copia dei pesi che il disegno legge (la chiama il filo dell'addestramento)
+        std::function<void()> sync;
     };
 
     Width full, lite;
@@ -85,6 +92,9 @@ public:
     {
         if (!active || !net.read)
             return;
+        const auto lock = Lock();
+        if (net.sync)
+            net.sync();
         std::vector<float> weights, hidden;
         net.read(Values(false), weights, hidden);
         version++;    // pesi nuovi: la forma d'onda va ricalcolata
@@ -143,6 +153,7 @@ public:
 
     ~Screen()
     {
+        Close();
 #ifndef _WIN32
         if (keys)
             tcsetattr(STDIN_FILENO, TCSANOW, &before);
@@ -154,25 +165,105 @@ public:
 
     explicit operator bool() const { return active; }
 
-    // 'p' o 'q' se premuti, oppure 0. V e le frecce cambiano vista e manopole qui dentro
-    char Key()
+    // Da tenere mentre si cambiano le curve o le righe di info
+    std::unique_lock<std::recursive_mutex> Lock() { return std::unique_lock<std::recursive_mutex>(mutex); }
+
+    // 'p' o 'q' se premuti, oppure 0 (V, i e le frecce li tratta il disegno)
+    char Key() { return pending.exchange(0); }
+
+    // A ogni passo: ogni tanto passa i pesi di adesso al disegno, senza aspettare
+    void Tick()
     {
-        if (!active || !keys)
-            return 0;
-        char result = 0;
+        if (!active || !net.sync || std::chrono::steady_clock::now() - synced < std::chrono::milliseconds(150))
+            return;
+        const std::unique_lock<std::recursive_mutex> lock(mutex, std::try_to_lock);
+        if (lock)
+            net.sync(), synced = std::chrono::steady_clock::now();
+    }
+
+    // Avanzamento nuovo, senza aspettare: se il disegno è occupato arriva al giro dopo
+    void Update(const State& state)
+    {
+        const std::unique_lock<std::recursive_mutex> lock(mutex, std::try_to_lock);
+        if (lock)
+            last = state;
+    }
+
+    // Stato che va visto subito (inizio e fine epoca, pausa); la prima volta fa partire il disegno
+    void Draw(const State& state)
+    {
+        if (!active)
+            return;
+        {
+            const auto lock = Lock();
+            last = state;
+            dirty = true;
+        }
+        if (!painter.joinable())
+        {
+            running = true;
+            painter = std::thread([this] { Run(); });
+        }
+    }
+
+    // Ferma il disegno e lascia l'ultima schermata; dopo si può scrivere normalmente
+    void Close()
+    {
+        if (!painter.joinable())
+            return;
+        running = false;
+        painter.join();
+        closing = true;
+        Write(Compose(last));
+    }
+
+private:
+    void Run()
+    {
+        while (running)
+        {
+            std::string out;
+            {
+                const auto lock = Lock();
+                if (keys && Keys())
+                    dirty = true;
+                // ogni vista ha il suo ritmo: la forma d'onda costa e cambia piano
+                const auto every = std::chrono::milliseconds(
+                    details && std::chrono::steady_clock::now() - opened < std::chrono::duration<double>(Opening + 0.05) ? 30
+                    : !graphics || !view || view == 3 ? 120 : 160);
+                if (dirty || std::chrono::steady_clock::now() - painted >= every)
+                    out = Compose(last), dirty = false;
+            }
+            Write(out);    // fuori dal lucchetto: il terminale può metterci un po'
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+
+    static void Write(const std::string& text)
+    {
+        std::fwrite(text.data(), 1, text.size(), stdout);
+        std::fflush(stdout);
+    }
+
+    // I tasti in attesa; vero se cambia quello che si vede
+    bool Keys()
+    {
         bool changed = false;
         for (int c = Read(); c; c = Read())
         {
             if (c == 'p' || c == 'P')
-                result = 'p';
+                pending = 'p';
             else if (c == 'q' || c == 'Q')
-                result = 'q';
+                pending = 'q';
             else if (c == 'i' || c == 'I')
-                details = !details, changed = true;
+                details = !details, opened = std::chrono::steady_clock::now(), changed = true;
             else if ((c == 'v' || c == 'V') && net.read)
                 view = details ? view : (view + 1) % Views, details = false, changed = true;
-            else if (view >= 2 && !net.knobs.empty() && c >= Up)
+            else if (view >= 3 && !net.knobs.empty() && c >= Up)
             {
+                // nella vista del suono le manopole stanno in fila: le frecce si scambiano
+                if (view == 3 && graphics)
+                    c = c == Left ? Up : c == Right ? Down : c == Up ? Right : Left;
                 if (c == Up || c == Down)
                     selected = (selected + (c == Up ? net.knobs.size() - 1 : 1)) % net.knobs.size();
                 else
@@ -184,37 +275,32 @@ public:
                 changed = true;
             }
         }
-        if (changed && drawn)
-            Draw(last);
-        return result;
+        return changed;
     }
 
-    // Per l'animazione: ridisegna l'ultima schermata se è passato abbastanza tempo (si può chiamare a ogni passo)
-    void Tick()
+    // La schermata di adesso, come testo da mandare al terminale
+    std::string Compose(const State& state)
     {
-        // le mappe delle altre viste costano di più e cambiano piano
-        if (active && drawn && std::chrono::steady_clock::now() - painted >= std::chrono::milliseconds(!graphics || !view ? 120 : view == 3 ? 160 : 400))
-            Draw(last);
-    }
-
-    // Stato nuovo senza ridisegnare subito (lo fa il prossimo Tick, col suo ritmo)
-    void Update(const State& state) { last = state; }
-
-    // Ridisegna sul posto
-    void Draw(const State& state)
-    {
-        if (!active)
-            return;
-        last = state;
         painted = std::chrono::steady_clock::now();
+        for (int side = 0; side < 2; side++)
+        {
+            const size_t epoch = (side ? full : lite).bestEpoch;
+            if (bestSeen[side] && epoch != bestSeen[side])
+                born[side] = painted;
+            bestSeen[side] = epoch;
+        }
         std::vector<std::string> lines;
         pictures.clear();
         Top(lines, state);
-        if (details)
-            Details(lines, state);
-        else if (view == 1)
+        const size_t top = pictures.size();
+        if (details && !frozen.empty())
+        {
+            lines.insert(lines.end(), frozen.begin(), frozen.end());
+            pictures.insert(pictures.end(), frozenPictures.begin(), frozenPictures.end());
+        }
+        else if (view <= 2 && view)
             Weights(lines);
-        else if (view >= 2)
+        else if (view >= 3)
             Knobs(lines);
         else if (graphics)
         {
@@ -227,20 +313,55 @@ public:
             Curve(lines, lite, "Lite", "\x1b[38;5;208m");
             Sky(lines, state);
         }
+        while (lines.size() < TopRows + Body())
+            lines.push_back("");
+        frozen.assign(lines.begin() + TopRows, lines.end());
+        frozenPictures.assign(pictures.begin() + top, pictures.end());
+        // i tasti in fondo alla finestra (l'ultima riga resta al cursore). Nell'ultima schermata no: sotto va il resoconto
+        while (!closing && lines.size() + 2 < Height())
+            lines.push_back("");
         Footer(lines, state);
+        std::string text = Show(lines);
+        if (details)
+            text += Popup(state, lines.size());
+        return text;
     }
 
-private:
     static constexpr int Up = 1000, Down = 1001, Left = 1002, Right = 1003;
     static constexpr const char* Blue = "\x1b[38;5;39m";
     static constexpr const char* Orange = "\x1b[38;5;208m";
     static constexpr const char* Grey = "\x1b[38;5;245m";
+    static constexpr const char* Amber = "\x1b[38;5;215m";
+    static constexpr const char* Violet = "\x1b[38;5;141m";
     static constexpr const char* Plain = "\x1b[0m";
+
+    static constexpr size_t TopRows = 4;
+    static constexpr double Opening = 0.3;    // secondi per aprire le info
+
+    // Righe fra testata e tasti, uguali per tutte le viste: quelle della vista rete (a caratteri, quelle della mappa)
+    size_t Body() const
+    {
+        const size_t body = std::min<size_t>(net.knobs.size(), 8) + 15;
+        return graphics ? body : std::max<size_t>(body, 24);
+    }
+
+    // Le righe della finestra del terminale (0 se non c'è, p.es. con l'uscita su file)
+    static size_t Height()
+    {
+#ifdef _WIN32
+        CONSOLE_SCREEN_BUFFER_INFO window;
+        return GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &window)
+            ? (size_t)(window.srWindow.Bottom - window.srWindow.Top + 1) : 0;
+#else
+        winsize window{};
+        return ioctl(STDOUT_FILENO, TIOCGWINSZ, &window) == 0 ? window.ws_row : 0;
+#endif
+    }
 
     // La testata di tutte le viste: le linguette, le due barre, velocità, tempo ed ESR
     void Top(std::vector<std::string>& lines, const State& state)
     {
-        static const char* names[Views] = { "avanzamento", "pesi", "manopole e suono", "rete" };
+        static const char* names[Views] = { "avanzamento", "pesi", "mappa", "manopole", "rete" };
         std::string tabs = std::string("\x1b[1m") + "Bolt" + Plain + "  ";
         for (int i = 0; i < (net.read ? Views : 1); i++)
             tabs += !details && i == view ? std::string("\x1b[7m ") + names[i] + " " + Plain : std::string(Grey) + " " + names[i] + " " + Plain;
@@ -270,14 +391,54 @@ private:
     }
 
     // Il pannello di [i]: quello che serve sapere una volta, non a ogni sguardo
-    void Details(std::vector<std::string>& lines, const State& state)
+    // Il riquadro delle info, sopra la vista ferma: si apre da metà schermo verso l'alto e verso il basso
+    std::string Popup(const State& state, size_t total) const
     {
-        lines.push_back("");
-        for (const std::string& line : info)
-            lines.push_back("  " + line);
-        lines.push_back(Format("  passo %zu di %zu nell'epoca", state.step, state.steps));
-        lines.push_back(std::string("  grafica: ") + (graphics ? "sixel" : "a caratteri"));
-        lines.push_back("");
+        constexpr size_t Wide = 72, Column = 1;
+        std::vector<std::string> rows = { "" };
+        rows.insert(rows.end(), info.begin(), info.end());
+        rows.push_back(Format("passo %zu di %zu nell'epoca", state.step, state.steps));
+        rows.push_back(std::string("grafica: ") + (graphics ? "sixel" : "a caratteri"));
+        rows.push_back("");
+
+        const size_t body = total - TopRows - 1, full = std::min(rows.size() + 2, body);
+        const double age = std::chrono::duration<double>(painted - opened).count() / Opening;
+        const double grown = 1 - (1 - std::min(age, 1.0)) * (1 - std::min(age, 1.0));
+        const size_t high = std::clamp((size_t)std::lround(full * grown), (size_t)2, full);
+        const size_t first = TopRows + (body - high) / 2;
+
+        auto edge = [&](const char* left, const char* title, size_t used, const char* right)
+        {
+            std::string line = std::string(left) + title;
+            for (size_t i = used; i < Wide - 2; i++)
+                line += "─";
+            return line + right;
+        };
+        std::string text;
+        for (size_t r = 0; r < high; r++)
+        {
+            std::string line;
+            if (r == 0)
+                line = std::string(Violet) + edge("╭", "─ info ", 7, "╮") + Plain;
+            else if (r == high - 1)
+                line = std::string(Violet) + edge("╰", "", 0, "╯") + Plain;
+            else
+            {
+                const std::string& source = r - 1 < rows.size() ? rows[r - 1] : rows.back();
+                size_t end = 0, count = 0;    // tagliata a misura, contando i caratteri e non i byte
+                while (end < source.size() && count < Wide - 4)
+                {
+                    end++;
+                    while (end < source.size() && ((unsigned char)source[end] & 0xC0) == 0x80)
+                        end++;
+                    count++;
+                }
+                line = std::string(Violet) + "│" + Plain + " " + source.substr(0, end) + std::string(Wide - 3 - count, ' ') + Violet
+                    + "│" + Plain;
+            }
+            text += "\x1b" "7" + Format("\x1b[%zuF", total - first - r) + Format("\x1b[%zuC", Column) + line + "\x1b" "8";
+        }
+        return text;
     }
 
     void Footer(std::vector<std::string>& lines, const State& state)
@@ -287,15 +448,13 @@ private:
         if (net.read)
             help += "   [v] vista";
         help += "   [i] info";
-        if (view >= 2 && !details)
-            help += "   [↑↓] manopola  [←→] gira";
+        if (view >= 3 && !details)
+            help += view == 3 && graphics ? "   [←→] manopola  [↑↓] gira" : "   [↑↓] manopola  [←→] gira";
         lines.push_back(keys ? help : "");
-
-        Show(lines);
     }
 
     // Riscrive sul posto: le righe cambiate e le immagini cambiate. Se cambia la disposizione, tutto
-    void Show(const std::vector<std::string>& lines)
+    std::string Show(const std::vector<std::string>& lines)
     {
         std::string layout = std::to_string(view) + (details ? "i" : "") + "/" + std::to_string(lines.size());
         for (const Picture& picture : pictures)
@@ -320,8 +479,7 @@ private:
         shown = lines;
         shownLayout = layout;
         drawn = lines.size();
-        std::fwrite(text.data(), 1, text.size(), stdout);
-        std::fflush(stdout);
+        return text;
     }
 
     // Manda una domanda al terminale e aspetta la risposta (finisce con last), al massimo mezzo secondo
@@ -386,7 +544,7 @@ private:
         {
             for (int x = (int)left; x <= (int)head; x++)
                 canvas.Dot(x, middle, 3.5, ramp, 0.35 + 0.65 * (x - left) / std::max(head - left, 1.0));
-            if (!details && (view == 0 || view == 3) && !last.paused)
+            if (!details && !last.paused)
             {
                 const double pulse = std::fmod(std::chrono::duration<double>(painted.time_since_epoch()).count() * 0.7, 1.0);
                 canvas.Dot(left + pulse * (head - left), middle, 1.8, sixel::LightRamp, 0.9);
@@ -396,7 +554,7 @@ private:
         return Place(line, column, canvas);
     }
 
-    // ESR di adesso e migliore, poi il grafico di tutte le epoche: Full blu continuo, Lite arancione tratteggiato
+    // ESR di adesso e migliore, poi il grafico di tutte le epoche: Full blu, Lite arancione
     void Chart(std::vector<std::string>& lines)
     {
         double low = INFINITY, high = 0;
@@ -405,7 +563,7 @@ private:
             if (!width->active)
                 continue;
             const bool isFull = width == &full;
-            std::string line = std::string(isFull ? Blue : Orange) + (isFull ? "Full ───" : "Lite ┄┄┄") + Plain;
+            std::string line = std::string(isFull ? Blue : Orange) + (isFull ? "Full ───" : "Lite ───") + Plain;
             if (width->history.empty())
                 line += "  ESR -  (arriva a fine epoca)";
             else
@@ -418,14 +576,32 @@ private:
                     low = std::min(low, v), high = std::max(high, v);
         }
 
-        constexpr int Rows = 7, Left = 8, Columns = 64;
+        constexpr int Left = 8, Columns = 64, Rocket = 4;
+        const size_t used = lines.size() - TopRows + Rocket;
+        const int Rows = (int)std::max<size_t>(Body() > used ? Body() - used : 0, 7);
         sixel::Canvas canvas(Columns * CellWidth, Rows * CellHeight);
+        // il cielo dietro: stelle ferme che brillano, più fioche di quelle del razzo; grafico e curve stanno sopra
+        const double clock = std::chrono::duration<double>(painted.time_since_epoch()).count();
+        for (int i = 0; i < 56; i++)
+        {
+            const int x = 6 + (i * 241 + i * i * 17) % (canvas.width - 12), y = 6 + (i * 97 + i * i * 5) % (canvas.height - 12);
+            const double shine = 0.5 + 0.5 * std::sin(clock * (1.3 + i % 5 * 0.5) + i * 2.4);
+            if (i % 11 == 4)
+            {
+                const int ray = 1 + (int)std::lround(3 * shine);
+                canvas.Rect(x - ray, y, 2 * ray + 1, 1, sixel::Ramp(sixel::LightRamp, 0.2 + 0.35 * shine));
+                canvas.Rect(x, y - ray, 1, 2 * ray + 1, sixel::Ramp(sixel::LightRamp, 0.2 + 0.35 * shine));
+                canvas.Dot(x, y, 1.4, sixel::LightRamp, 0.35 + 0.4 * shine);
+            }
+            else
+                canvas.Rect(x, y, 1 + i % 2, 1 + i % 2, sixel::Ramp(sixel::LightRamp, 0.15 + 0.35 * shine));
+        }
         canvas.Line(0, 0, 0, canvas.height - 1, sixel::Dark);
         canvas.Line(0, canvas.height - 1, canvas.width - 1, canvas.height - 1, sixel::Dark);
         if (high > 0)
         {
             const double bottom = std::log(low * 0.9), top = std::log(std::max(high * 1.1, low * 2));
-            auto row = [&](double v) { return (int)((top - std::log(v)) / (top - bottom) * (canvas.height - 7)) + 3; };
+            auto row = [&](double v) { return (int)((top - std::log(v)) / (top - bottom) * (canvas.height - 36)) + 16; };
             for (double grid : { 1.0, 0.3, 0.1, 0.03, 0.003, 0.001, 0.0003 })
                 canvas.Line(1, row(grid), canvas.width - 1, row(grid), sixel::Dim, 1, 0);
             canvas.Line(1, row(0.01), canvas.width - 1, row(0.01), sixel::Grey, 1, 6);    // l'obiettivo
@@ -438,7 +614,7 @@ private:
                 std::vector<double> xs, ys;
                 for (size_t i = 0; i < count; i++)
                 {
-                    xs.push_back(4 + (count > 1 ? (double)i / (count - 1) * (canvas.width - 10) : 0));
+                    xs.push_back(4 + (count > 1 ? (double)i / (count - 1) * (canvas.width - 30) : 0));
                     ys.push_back(row(std::max(width->history[i], 1e-9)));
                 }
                 // cubica monotona (Fritsch-Carlson): tonda, per tutti i punti e senza picchi inventati fra l'uno e l'altro
@@ -466,8 +642,7 @@ private:
                     for (int k = 0; k < steps; k++)
                     {
                         const double sx = px + (x - px) * k / steps, sy = py + (y - py) * k / steps;
-                        if (isFull || ((int)sx / 7) % 2 == 0)    // il Lite e' tratteggiato
-                            canvas.Dot(sx, sy, 1.1, isFull ? sixel::BlueRamp : sixel::OrangeRamp, 1.0);
+                        canvas.Dot(sx, sy, 1.1, isFull ? sixel::BlueRamp : sixel::OrangeRamp, 1.0);
                     }
                     px = x, py = y;
                 }
@@ -475,6 +650,8 @@ private:
                 if (best < count)
                     canvas.Dot(xs[best], ys[best], 4.5, sixel::LightRamp, 1.0),
                     canvas.Dot(xs[best], ys[best], 2.2, isFull ? sixel::BlueRamp : sixel::OrangeRamp, 1.0);
+                if (best < count)
+                    Burst(canvas, xs[best], ys[best], isFull ? sixel::BlueRamp : sixel::OrangeRamp, born[isFull ? 1 : 0]);
             }
         }
         const size_t first = lines.size();
@@ -488,6 +665,52 @@ private:
                 label = "  ESR   ";
             lines.push_back(label + gap);
         }
+    }
+
+    // L'esplosione in pixel art sul punto di un nuovo migliore, nel colore della sua curva (Full o Lite): prima la
+    // stella che scoppia, poi l'anello a blocchi che si allarga
+    void Burst(sixel::Canvas& canvas, double x, double y, int ramp, std::chrono::steady_clock::time_point when) const
+    {
+        constexpr int Block = 4;
+        const double age = std::chrono::duration<double>(painted - when).count() / 2.0;
+        if (when == std::chrono::steady_clock::time_point{} || age >= 1)
+            return;
+        const int cx = (int)x - Block / 2, cy = (int)y - Block / 2;
+        auto block = [&](int i, int j, int colour, int level)
+        {
+            canvas.Rect(cx + i * Block, cy + j * Block, Block, Block, (uint8_t)(colour + std::clamp(level, 1, 15)));
+        };
+
+        if (age < 0.5)    // la stella: i raggi escono e poi si staccano dal centro
+        {
+            const double t = age / 0.5;
+            const int tip = 1 + (int)std::lround(6 * std::min(t * 1.6, 1.0)), from = (int)(tip * std::max(t - 0.35, 0.0) * 1.5);
+            for (int r = from; r <= tip; r++)
+            {
+                const bool inner = r < (from + tip) / 2;
+                const int colour = inner && t < 0.6 ? sixel::LightRamp : ramp;
+                for (const int side : { -1, 1 })
+                {
+                    block(side * r, 0, colour, 15), block(0, side * r, colour, 15);
+                    if (r <= tip * 2 / 3)    // le diagonali piu' corte
+                        block(side * r, r, ramp, 13), block(side * r, -r, ramp, 13);
+                }
+            }
+        }
+        if (age > 0.25)    // l'anello: blocchi su un cerchio sempre più largo, che si diradano e si spengono
+        {
+            const double t = (age - 0.25) / 0.75, radius = 3 + 5.5 * (1 - (1 - t) * (1 - t));
+            const int reach = (int)radius + 1, level = 15 - (int)(9 * t);
+            for (int j = -reach; j <= reach; j++)
+                for (int i = -reach; i <= reach; i++)
+                    if (std::fabs(std::hypot(i, j) - radius) < 0.5 && (t < 0.55 || (i + j) % 2 == 0))
+                        block(i, j, ramp, level);
+        }
+        if (age < 0.6)
+            for (int j = -1; j <= 1; j++)
+                for (int i = -1; i <= 1; i++)
+                    if (age < 0.3 || (i == 0 || j == 0))
+                        block(i, j, sixel::LightRamp, 15);
     }
 
     // Il razzo, pixel art ingrandita: vola verso destra, ondeggia, più it/s più va veloce; in pausa a motore spento
@@ -646,8 +869,6 @@ private:
         constexpr size_t Cells = 32;
         std::vector<float> weights, hidden;
         net.read(Values(false), weights, hidden);
-        lines.push_back(std::string("strato dil. PESI ") + net.name + " (" + Blue + "negativi" + Plain + ", " + Orange + "positivi" + Plain
-            + ")" + (graphics ? "  " : "   ") + "CAMBIATI nell'ultima epoca");
 
         std::vector<float> change;
         for (size_t i = 0; i < previous.size() && i < older.size(); i++)
@@ -657,9 +878,11 @@ private:
 
         if (graphics)
         {
-            WeightMaps(lines, weights, change);
+            view == 1 ? WeightNet(lines, weights, change) : WeightMap(lines, weights, change);
             return;
         }
+        lines.push_back(std::string("strato dil. PESI ") + net.name + " (" + Blue + "negativi" + Plain + ", " + Orange + "positivi" + Plain
+            + ")   CAMBIATI nell'ultima epoca");
 
         for (size_t l = 0; l < net.layers.size(); l++)
         {
@@ -692,40 +915,154 @@ private:
         }
     }
 
-    // Le due mappe come immagini: 64 caselle per strato
-    void WeightMaps(std::vector<std::string>& lines, const std::vector<float>& weights, const std::vector<float>& change)
+    // La mappa di tutti i pesi come montagne: un profilo per strato, uno davanti all'altro, con i pesi positivi in su
+    // (ambra) e i negativi in giù (blu). Un riflettore scende dallo strato 1 al 23; dove i pesi sono cambiati nell'ultima
+    // epoca il profilo è bianco
+    void WeightMap(std::vector<std::string>& lines, const std::vector<float>& weights, const std::vector<float>& change)
     {
-        constexpr int Columns = 32, Cells = 64, Left = 11;
-        const int rows = (int)net.layers.size();
-        sixel::Canvas now(Columns * CellWidth, rows * CellHeight), moved(Columns * CellWidth, rows * CellHeight);
-        const int cell = now.width / Cells;
+        constexpr int Columns = 63, Left = 11, Points = 40;
+        const int layers = (int)net.layers.size(), rows = (int)Body() - 1;
+        sixel::Canvas canvas(Columns * CellWidth, rows * CellHeight);
+        const double now = std::chrono::duration<double>(painted.time_since_epoch()).count();
+        constexpr double Peak = 19;
+        const double step = (canvas.height - Peak - 12.0) / std::max(layers - 1, 1);
+        const double spot = std::fmod(now * 7, layers + 6.0) - 3;    // lo strato illuminato
 
-        for (int l = 0; l < rows; l++)
+        for (int l = 0; l < layers; l++)
         {
             const auto [from, to] = net.layers[l];
-            float top = 1e-9f;
-            for (size_t i = from; i < to; i++)
-                top = std::max(top, std::fabs(weights[i]));
-            for (int c = 0; c < Cells; c++)
-            {
-                float value = 0, most = 0;
-                for (size_t i = from + c * (to - from) / Cells; i < from + (c + 1) * (to - from) / Cells; i++)
+            float value[Points] = {}, moved[Points] = {}, top = 1e-9f;
+            for (int c = 0; c < Points; c++)
+                for (size_t i = from + c * (to - from) / Points; i < from + (c + 1) * (to - from) / Points; i++)
                 {
-                    if (std::fabs(weights[i]) > std::fabs(value))
-                        value = weights[i];
+                    if (std::fabs(weights[i]) > std::fabs(value[c]))    // il piu' grande, col segno
+                        value[c] = weights[i];
                     if (i < change.size())
-                        most = std::max(most, change[i]);
+                        moved[c] = std::max(moved[c], change[i]);
+                    top = std::max(top, std::fabs(weights[i]));
                 }
-                now.Rect(c * cell, l * CellHeight + 2, cell, CellHeight - 3,
-                    sixel::Ramp(value < 0 ? sixel::BlueRamp : sixel::OrangeRamp, 0.1 + 0.9 * std::sqrt(std::fabs(value) / top)));
-                const double t = most > 0 && changeScale > 0 ? 1 + std::log2(most / changeScale) / 7 : 0;
-                moved.Rect(c * cell, l * CellHeight + 2, cell, CellHeight - 3, sixel::Ramp(sixel::LightRamp, std::max(t, 0.07)));
+            const double base = Peak + 4 + l * step;
+            const double light = std::max(0.0, 1 - std::fabs(l - spot) / 2.5), depth = (double)l / layers;    // dietro piu' scuri
+            double before = base;
+            for (int x = 0; x < canvas.width; x++)
+            {
+                const double at = (double)x / (canvas.width - 1) * (Points - 1);
+                const int i = std::min((int)at, Points - 2);
+                const double blend = (1 - std::cos((at - i) * 3.141592653589793)) / 2;
+                const double v = value[i] + (value[i + 1] - value[i]) * blend;
+                const double y = base - (v < 0 ? -1 : 1) * std::pow(std::fabs(v) / top, 0.85) * Peak;
+                const int ramp = v < 0 ? sixel::BlueRamp : sixel::AmberRamp;
+                // il riempimento copre i profili dietro
+                for (int j = (int)std::min(y, base); j <= (int)std::max(y, base); j++)
+                    canvas.Set(x, j, (uint8_t)(ramp + 2 + (int)(3 * depth + 5 * light)));
+
+                const float most = moved[(int)std::lround(at)];
+                const bool changed = most > 0 && changeScale > 0 && 1 + std::log2(most / changeScale) / 7 > 0.8;
+                const int line = changed && light > 0.15 ? sixel::LightRamp : ramp;
+                const int level = std::min(15, 6 + (int)(6 * depth + 8 * light));
+                const int lines_ = (int)std::fabs(y - before) + 1;
+                for (int k = 1; k <= lines_; k++)
+                    canvas.Set(x, (int)std::lround(before + (y - before) * k / lines_), (uint8_t)(line + level));
+                if (light > 0.5)
+                    canvas.Set(x, (int)std::lround(y) - 1, (uint8_t)(line + level));
+                before = y;
             }
         }
-        const size_t first = lines.size();
-        const std::string left = Place(first, Left, now), right = Place(first, Left + Columns + 2, moved);
-        for (int l = 0; l < rows; l++)
-            lines.push_back(Format("%4d  %3d  ", l + 1, net.dilations[l]) + left + "  " + right);
+
+        lines.push_back(std::string("Pesi ") + net.name + ": " + Amber + "positivi in su" + Plain + ", " + Blue + "negativi in giù" + Plain
+            + "  ·  in bianco i cambiati");
+        const std::string gap = Place(lines.size(), Left, canvas);
+        for (int r = 0; r < rows; r++)
+        {
+            const std::string label = r == 0 ? "strato  1  " : r == rows - 1 ? Format("strato %2d  ", layers) : std::string(Left, ' ');
+            lines.push_back(label + gap);
+        }
+    }
+
+    // I pesi come rete: una colonnina per strato coi suoi canali, e fra uno strato e il successivo i pesi veri della
+    // convoluzione 1x1 (ambra positivi, blu negativi). Si disegnano i più forti; quelli cambiati nell'ultima epoca lampeggiano
+    void WeightNet(std::vector<std::string>& lines, const std::vector<float>& weights, const std::vector<float>& change)
+    {
+        constexpr int Columns = 74, Gap = 32, First = 18;
+        const int layers = (int)net.layers.size(), channels = net.name == "Lite" ? 3 : 8, rows = (int)Body() - 1;
+        sixel::Canvas canvas(Columns * CellWidth, rows * CellHeight);
+        const double now = std::chrono::duration<double>(painted.time_since_epoch()).count();
+        const double step = (canvas.height - 24.0) / std::max(channels - 1, 1);
+        auto x = [&](int l) { return First + l * Gap; };
+        auto y = [&](int c) { return 12 + c * step; };
+
+        struct Link { int layer, from, to; float value, flash; };
+        std::vector<Link> links;
+        for (int l = 0; l + 1 < layers; l++)
+        {
+            const auto [begin, end] = net.layers[l];
+            // nello strato: convoluzione, i suoi bias, ingresso delle condizioni, poi la 1x1 (uscita, ingresso)
+            const size_t mix = end - channels - (size_t)channels * channels;
+            std::vector<Link> gap;
+            float top = 1e-9f;
+            for (int to = 0; to < channels; to++)
+                for (int from = 0; from < channels; from++)
+                {
+                    const size_t at = mix + (size_t)to * channels + from;
+                    const double t = at < change.size() && change[at] > 0 && changeScale > 0 ? 1 + std::log2(change[at] / changeScale) / 7 : 0;
+                    gap.push_back({ l, from, to, weights[at], (float)std::clamp(t, 0.0, 1.0) });
+                    top = std::max(top, std::fabs(weights[at]));
+                }
+            std::sort(gap.begin(), gap.end(), [](const Link& a, const Link& b) { return std::fabs(a.value) > std::fabs(b.value); });
+            gap.resize(std::min<size_t>(gap.size(), channels * 2));
+            for (Link& link : gap)
+                link.value /= top;
+            links.insert(links.end(), gap.begin(), gap.end());
+        }
+
+        for (size_t i = links.size(); i-- > 0;)    // le forti sopra
+        {
+            const Link& k = links[i];
+            const double size = std::fabs(k.value);
+            canvas.Curve(x(k.layer), y(k.from), x(k.layer + 1), y(k.to), k.value < 0 ? sixel::BlueRamp : sixel::AmberRamp,
+                0.14 + 0.6 * size * size);
+        }
+        for (size_t i = 0; i < links.size(); i++)
+        {
+            const Link& k = links[i];
+            const double beat = std::fmod(now * 0.8 + 0.37 * (double)i, 1.0);
+            // lampo bianco sui collegamenti cambiati; una scintilla corre su quelli cambiati o fortissimi
+            const double flash = std::max(0.0, (k.flash - 0.55) / 0.45) * std::max(0.0, std::sin(now * 5 + (double)i));
+            if (flash > 0.15)
+                canvas.Curve(x(k.layer), y(k.from), x(k.layer + 1), y(k.to), sixel::LightRamp, 0.75 * flash);
+            if ((k.flash > 0.65 && i % 3 == 0) || (std::fabs(k.value) > 0.98 && i % 2 == 0))
+            {
+                double px, py;
+                sixel::Canvas::At(x(k.layer), y(k.from), x(k.layer + 1), y(k.to), beat, px, py);
+                canvas.Dot(px, py, 1.7, sixel::LightRamp, 0.95);
+            }
+        }
+
+        // i pallini: più grandi se la convoluzione di quel canale pesa di più
+        for (int l = 0; l < layers; l++)
+        {
+            const auto [begin, end] = net.layers[l];
+            const size_t each = (end - begin - 3 * (size_t)channels - (size_t)channels * channels) / channels;
+            std::vector<double> energy(channels, 0.0);
+            double top = 1e-12;
+            for (int c = 0; c < channels; c++)
+            {
+                for (size_t i = begin + c * each; i < begin + (c + 1) * each; i++)
+                    energy[c] += (double)weights[i] * weights[i];
+                top = std::max(top, energy[c]);
+            }
+            for (int c = 0; c < channels; c++)
+            {
+                const double size = std::sqrt(energy[c] / top);
+                canvas.Ball(x(l), y(c), 2.5 + 3.5 * size, sixel::VioletRamp, 0.45 + 0.55 * size);
+            }
+        }
+
+        lines.push_back(std::string("Rete ") + net.name + ": " + Amber + "positivi" + Plain + ", " + Blue + "negativi" + Plain
+            + "  ·  lampo bianco = cambiati nell'ultima epoca");
+        const std::string gap = Place(lines.size(), 0, canvas);
+        for (int r = 0; r < rows; r++)
+            lines.push_back(gap);
     }
 
     // Vista "manopole e rete": le manopole, l'ipernetwork che ne fa i pesi e quanto ogni strato si sposta dal nominale
@@ -738,6 +1075,12 @@ private:
             return;
         }
         const size_t shown = std::min<size_t>(net.knobs.size(), 8), first = selected < shown ? 0 : selected + 1 - shown;
+        if (view == 3 && graphics)
+        {
+            Dials(lines, first, shown);
+            Waveform(lines);
+            return;
+        }
         for (size_t k = first; k < first + shown; k++)
         {
             const Net::Knob& knob = net.knobs[k];
@@ -761,7 +1104,7 @@ private:
             lines.push_back(line + Plain + Format("  %.4g", knob.value));
         }
 
-        if (view == 2)
+        if (view == 3)
         {
             Waveform(lines);
             return;
@@ -826,6 +1169,152 @@ private:
         lines.push_back("    strati 1 … " + Format("%zu", moved.size()));
     }
 
+    // Le manopole come sul pedale, sei per fila: l'arco acceso dice quanto sono girate, sotto nome e valore
+    void Dials(std::vector<std::string>& lines, size_t first, size_t shown)
+    {
+        constexpr int Cell = 12, PerRow = 6;
+        for (size_t start = 0; start < shown; start += PerRow)
+        {
+            const size_t count = std::min<size_t>(PerRow, shown - start);
+            sixel::Canvas canvas(PerRow * Cell * CellWidth, 3 * CellHeight);
+            std::string names;
+            for (size_t i = 0; i < count; i++)
+            {
+                const size_t k = first + start + i;
+                const Net::Knob& knob = net.knobs[k];
+                const bool mine = k == selected;
+                const int ramp = mine ? sixel::AmberRamp : sixel::CyanRamp;
+                const double where = std::clamp((knob.value - knob.low) / std::max(knob.high - knob.low, 1e-9), 0.0, 1.0);
+                const double cx = (i + 0.5) * Cell * CellWidth, cy = 31;
+                auto at = [&](double part, double r, double& x, double& y)
+                {
+                    const double angle = (225 - 270 * part) * 3.141592653589793 / 180;
+                    x = cx + r * std::cos(angle), y = cy - r * std::sin(angle);
+                };
+                double x, y;
+                for (int step = 0; step <= 90; step++)    // l'arco: spento fino in fondo, acceso fino al valore
+                {
+                    const double part = step / 90.0;
+                    at(part, 26, x, y);
+                    canvas.Dot(x, y, 2.0, ramp, part <= where ? 1.0 : 0.22);
+                }
+                if (mine)
+                    canvas.Dot(cx, cy, 24, ramp, 0.16);
+                canvas.Dot(cx, cy, 19, sixel::LightRamp, 0.28);
+                canvas.Dot(cx, cy, 16, sixel::LightRamp, 0.16);
+                for (int step = 5; step <= 17; step++)    // la tacca
+                {
+                    at(where, step, x, y);
+                    canvas.Dot(x, y, 1.6, sixel::LightRamp, 1.0);
+                }
+                at(where, 26, x, y);
+                canvas.Ball(x, y, 3.5, ramp, 1.0);
+
+                const std::string value = Format("%.4g", knob.value);
+                const std::string name = knob.name.substr(0, Cell - 4 - std::min<size_t>(value.size(), 5));
+                const int used = (int)(name.size() + value.size()) + 3;
+                const int before = std::max((Cell - used) / 2, 0), after = std::max(Cell - used - before, 0);
+                names += std::string(before, ' ') + (mine ? std::string(Amber) + "▸ " : std::string("  ")) + name + " " + value + Plain
+                    + std::string(after, ' ');
+            }
+            const std::string gap = Place(lines.size(), 0, canvas);
+            for (int r = 0; r < 3; r++)
+                lines.push_back(gap);
+            lines.push_back(names);
+        }
+    }
+
+    // Oscilloscopio e curva ingresso -> uscita, in un'immagine sola: l'onda scorre, un pallino percorre la curva
+    void Scope(std::vector<std::string>& lines, float level, int period)
+    {
+        constexpr int Columns = 74, Wide = 520, Side = 180;
+        const int rows = std::max((int)(TopRows + Body()) - (int)lines.size() - 1, 6), total = (int)waveOut.size();
+        sixel::Canvas canvas(Columns * CellWidth, rows * CellHeight);
+        const int high = canvas.height, middle = high / 2, left = Columns * CellWidth - Side;
+        const double reach = middle - 8;
+
+        auto frame = [&](int x, int w)
+        {
+            canvas.Rect(x, 0, w, 1, sixel::Dim), canvas.Rect(x, high - 1, w, 1, sixel::Dim);
+            canvas.Rect(x, 0, 1, high, sixel::Dim), canvas.Rect(x + w - 1, 0, 1, high, sixel::Dim);
+        };
+        frame(0, Wide), frame(left, Side);
+        for (int x = 4; x < Wide - 4; x += 8)    // il reticolo
+            canvas.Rect(x, middle, 2, 1, sixel::Dim);
+        for (int i = 1; i < 8; i++)
+            for (int y = 6; y < high - 6; y += 10)
+                canvas.Rect(i * Wide / 8, y, 1, 2, sixel::Dim);
+
+        // il campione che sta nella colonna x: si va avanti di 0,6 periodi al secondo (i periodi sono interi, gira tondo)
+        const double start = std::fmod(std::chrono::duration<double>(painted.time_since_epoch()).count() * 0.6 * period, total);
+        auto read = [&](const std::vector<float>& wave, double at)
+        {
+            const double t = std::fmod(at, total);
+            const int i = (int)t;
+            return (double)wave[i] + (t - i) * (wave[(i + 1) % total] - wave[i]);
+        };
+        auto sample = [&](int x) { return start + (double)(x - 2) / (Wide - 5) * total * 5 / 6; };    // due periodi e mezzo
+        auto row = [&](double v) { return middle - v / waveScale * reach; };
+        // l'onda pulita: media e fondamentale dell'uscita; lo scarto da lei è la distorsione
+        auto clean = [&](double at)
+        {
+            const double angle = 6.283185307179586 * at / period;
+            return waveMean + waveRe * std::cos(angle) + waveIm * std::sin(angle);
+        };
+        for (int x = 2; x < Wide - 2; x++)
+        {
+            const double at = sample(x);
+            const int a = (int)std::lround(row(read(waveOut, at))), c = (int)std::lround(row(clean(at)));
+            for (int y = std::min(a, c); y <= std::max(a, c); y++)
+                canvas.Glow(x, y, sixel::AmberRamp, 0.45);
+        }
+        for (int x = 2; x < Wide - 2; x++)
+            if ((x / 9) % 2 == 0)
+                canvas.Dot(x, row(read(waveIn, sample(x))), 0.8, sixel::LightRamp, 0.45);
+        double last = row(read(waveOut, sample(2)));
+        for (int x = 2; x < Wide - 2; x++)
+        {
+            const double now = row(read(waveOut, sample(x)));
+            const int steps = (int)std::fabs(now - last) + 1;
+            for (int i = 1; i <= steps; i++)
+            {
+                const double y = last + (now - last) * i / steps, xx = x - 1 + (double)i / steps;
+                canvas.Dot(xx, y, 3.6, sixel::BlueRamp, 0.22);    // l'alone
+                canvas.Dot(xx, y, 1.3, sixel::BlueRamp, 1.0);
+            }
+            last = now;
+        }
+        canvas.Ball(Wide - 3, last, 4, sixel::BlueRamp, 1.0);
+
+        // la curva: in orizzontale l'ingresso, in verticale l'uscita
+        const double cx = left + Side / 2.0, half = Side / 2.0 - 12;
+        auto point = [&](double at, double& x, double& y)
+        {
+            x = cx + read(waveIn, at) / level * half, y = row(read(waveOut, at));
+        };
+        for (int x = left + 6; x < left + Side - 6; x += 8)
+            canvas.Rect(x, middle, 2, 1, sixel::Dim);
+        for (int y = 6; y < high - 6; y += 8)
+            canvas.Rect((int)cx, y, 1, 2, sixel::Dim);
+        for (int i = 0; i <= 4 * period; i++)
+        {
+            double x, y;
+            point(i / 4.0, x, y);
+            canvas.Dot(x, y, 1.1, sixel::VioletRamp, 0.8);
+        }
+        const double head = sample(Wide - 3);
+        for (int tail = 10; tail >= 0; tail--)
+        {
+            double x, y;
+            point(head - tail * 3 + total, x, y);
+            canvas.Ball(x, y, 5 - 0.35 * tail, sixel::AmberRamp, 1.0 - 0.07 * tail);
+        }
+
+        const std::string gap = Place(lines.size(), 0, canvas);
+        for (int r = 0; r < rows; r++)
+            lines.push_back(gap);
+    }
+
     // Una sinusoide dentro il modello con le manopole come sono: tre periodi d'ingresso (tratteggiato) e d'uscita
     void Waveform(std::vector<std::string>& lines)
     {
@@ -855,6 +1344,7 @@ private:
             for (float v : waveOut)
                 square += (v - mean) * (v - mean) / Shown;
             double first = 0, rest = 0;
+            waveMean = mean;
             for (int harmonic = 1; harmonic <= 30; harmonic++)
             {
                 double re = 0, im = 0;
@@ -864,6 +1354,8 @@ private:
                     re += waveOut[i] * std::cos(angle), im += waveOut[i] * std::sin(angle);
                 }
                 (harmonic == 1 ? first : rest) += re * re + im * im;
+                if (harmonic == 1)
+                    waveRe = 2 * re / Shown, waveIm = 2 * im / Shown;
             }
             waveGain = 10 * std::log10(std::max(square, 1e-20) / (Level * Level / 2.0));
             waveDistortion = first > 0 ? 100 * std::sqrt(rest / first) : 0;
@@ -871,29 +1363,19 @@ private:
                 waveScale = std::max(waveScale, std::fabs(v));
         }
 
-        lines.push_back("");
-        lines.push_back(std::string(Grey) + "ingresso ┄┄ sinusoide 220 Hz" + Plain + "    " + Blue + "uscita ── del modello" + Plain);
-        if (waveOut.empty())
-            return;
-
+        const std::string numbers = Format("volume %+.1f dB   distorsione %.1f%%", waveGain, waveDistortion);
+        const std::string legend = std::string(Grey) + "ingresso ┄┄" + Plain + "  " + Blue + "uscita ──" + Plain;
         if (graphics)
         {
-            constexpr int Columns = 74, Rows = 9;
-            sixel::Canvas canvas(Columns * CellWidth, Rows * CellHeight);
-            const int middle = canvas.height / 2;
-            auto point = [&](float v) { return middle - (int)std::lround(v / waveScale * (middle - 3)); };
-            auto column = [&](int i) { return (int)((double)i / (Shown - 1) * (canvas.width - 1)); };
-            canvas.Line(0, middle, canvas.width - 1, middle, sixel::Dim);
-            for (int i = 1; i < Shown; i++)
-                if ((i / 9) % 2 == 0)
-                    canvas.Line(column(i - 1), point(waveIn[i - 1]), column(i), point(waveIn[i]), sixel::Grey, 2);
-            for (int i = 1; i < Shown; i++)
-                canvas.Line(column(i - 1), point(waveOut[i - 1]), column(i), point(waveOut[i]), sixel::Blue, 3);
-            const std::string gap = Place(lines.size(), 0, canvas);
-            for (int r = 0; r < Rows; r++)
-                lines.push_back(gap);
+            lines.push_back(legend + "  " + Amber + "scarto" + Plain + "   " + numbers);
+            if (!waveOut.empty())
+                Scope(lines, Level, Period);
+            return;
         }
-        else
+        lines.push_back("");
+        lines.push_back(legend + Grey + "  sinusoide 220 Hz" + Plain);
+        if (waveOut.empty())
+            return;
         {
             constexpr int Wide = 72, High = 9;
             std::vector<std::string> rows(High, std::string(Wide, ' '));
@@ -912,7 +1394,7 @@ private:
                 lines.push_back(line);
             }
         }
-        lines.push_back(Format("volume: %+.1f dB rispetto all'ingresso (in volt)    distorsione: %.1f%%", waveGain, waveDistortion));
+        lines.push_back(numbers);
     }
 
     // Quanto si sposta ogni strato rispetto alle manopole nominali
@@ -1209,16 +1691,27 @@ private:
         }
     }
 
-    static constexpr int Views = 4;
+    static constexpr int Views = 5;
     State last;
+    std::recursive_mutex mutex;
+    std::thread painter;
+    std::atomic<bool> running{ false };
+    std::atomic<char> pending{ 0 };
+    bool dirty = false, closing = false;
+    std::chrono::steady_clock::time_point opened{};
+    std::vector<std::string> frozen;
+    size_t bestSeen[2] = {};
+    std::chrono::steady_clock::time_point born[2]{};
+    std::chrono::steady_clock::time_point synced{};
     size_t version = 0;
     std::vector<double> waveKey;
     std::vector<float> waveIn, waveOut;
     float waveScale = 0.25f;
-    double waveGain = 0, waveDistortion = 0;
+    double waveGain = 0, waveDistortion = 0, waveMean = 0, waveRe = 0, waveIm = 0;
     bool graphics = false;
     sixel::Palette palette{};
     std::vector<Picture> pictures;
+    std::vector<Picture> frozenPictures;
     std::vector<std::string> shown, shownPictures;
     std::string shownLayout;
     int view = 0;
