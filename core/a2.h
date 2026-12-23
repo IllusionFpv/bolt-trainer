@@ -63,7 +63,11 @@ protected:
                 (step(layer), ...);
             }, layers);
 
-        return headConv(head) * std::cref(headScale);
+        // La somma della testa (e il suo gradiente) resta a 32 bit anche col 16 bit: ci passano tutti gli strati
+        const ValueT<Backend, Channels> sum = head;
+        sum.GetNode()->FullPrecision = true;
+
+        return headConv(sum) * std::cref(headScale);
     }
 
 private:

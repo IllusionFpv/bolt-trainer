@@ -74,10 +74,33 @@ public:
         std::printf("Dati sulla GPU: %.0f MB per rete\n", data.values.size() * sizeof(float) / 1e6);
         if (job.half)
             std::printf("Attivazioni fp16, gradienti di strato bf16\n");
+        // PNAM_GPU=2: batch diviso fra due schede; PNAM_GPU=prova: la stessa scheda aperta due volte (controllo)
+        const char* gpus = std::getenv("PNAM_GPU");
+        if (gpus && (std::string(gpus) == "2" || std::string(gpus) == "prova"))
+        {
+            if (job.batch % 2)
+                throw std::runtime_error("con due schede il batch deve essere pari");
+            second = std::make_unique<gpugrad::GpuDevice>(false, false, std::string(gpus) == "2" ? 1 : 0);
+            std::printf("Batch diviso: %s + %s\n", device.GetName().c_str(), second->GetName().c_str());
+        }
         lite = std::make_unique<pnam::GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half);
         lite->SetData(data.values.data(), data.values.size());
         full = std::make_unique<pnam::GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half);
         full->SetData(data.values.data(), data.values.size());
+        if (second)
+        {
+            auto part = [&](auto& pair, gpugrad::GpuDevice& on, float headScale)
+                {
+                    using A2 = typename std::decay_t<decltype(pair)>::element_type;
+                    pair = std::make_unique<A2>(on, job.batch / 2, job.frames, headScale, job.half);
+                    pair->SetData(data.values.data(), data.values.size());
+                    pair->SetSplit(job.batch);
+                };
+            part(liteParts[0], device, job.headScale[0]);
+            part(liteParts[1], *second, job.headScale[0]);
+            part(fullParts[0], device, job.headScale[1]);
+            part(fullParts[1], *second, job.headScale[1]);
+        }
     }
 
     // Un aggiornamento su un batch di finestre di una sola cattura. gradients, se dato, riceve quelli dei parametri.
@@ -108,7 +131,11 @@ public:
             Vector gradient(weights.size());
             const double spectral = capture.synthetic ? 0.0 : job.mrstftWeight;
 
-            if (side == 0)
+            if (second && side == 0)
+                Split(liteParts, lite->times, weights, starts, shift, capture, spectral, gradient, c);
+            else if (second)
+                Split(fullParts, full->times, weights, starts, shift, capture, spectral, gradient, c);
+            else if (side == 0)
                 lite->Step(weights, starts.data(), shift, capture.mseScale, spectral, gradient, c, capture.emphScale, job.preEmphasis);
             else
                 full->Step(weights, starts.data(), shift, capture.mseScale, spectral, gradient, c, capture.emphScale, job.preEmphasis);
@@ -431,14 +458,42 @@ public:
 
     std::ifstream order;
 
+    // Il passo col batch diviso: le due meta' partono insieme, si scambiano le norme della convergenza spettrale e i
+    // gradienti si sommano
+    template <typename Pair>
+    void Split(Pair& pair, pnam::StepTimes& times, const Vector& weights, const std::vector<size_t>& starts, uint32_t shift,
+        const pnam::Capture& capture, double spectral, Vector& gradient, size_t slot)
+    {
+        const auto begin = std::chrono::steady_clock::now();
+        for (size_t p = 0; p < 2; p++)
+            pair[p]->StepStart(weights, starts.data() + p * (job.batch / 2), shift, capture.mseScale, spectral, slot,
+                capture.emphScale, job.preEmphasis);
+        float norms[2][6], whole[6];
+        for (size_t p = 0; p < 2; p++)
+            pair[p]->StepNorms(norms[p]);
+        for (size_t i = 0; i < 6; i++)
+            whole[i] = std::sqrt(norms[0][i] * norms[0][i] + norms[1][i] * norms[1][i]);
+        for (size_t p = 0; p < 2; p++)
+            pair[p]->StepMiddle(whole);
+        Vector other(gradient.size());
+        pair[0]->StepEnd(gradient);
+        pair[1]->StepEnd(other);
+        for (size_t i = 0; i < gradient.size(); i++)
+            gradient[i] += other[i];
+        times.submit += Micro(begin);
+    }
+
     std::string DeviceName() const { return device.GetName(); }
 
 private:
     pnam::Job& job;
     Data data;
     gpugrad::GpuDevice device;
+    std::unique_ptr<gpugrad::GpuDevice> second;
     std::unique_ptr<pnam::GpuA2<3>> lite;
     std::unique_ptr<pnam::GpuA2<8>> full;
+    std::unique_ptr<pnam::GpuA2<3>> liteParts[2];
+    std::unique_ptr<pnam::GpuA2<8>> fullParts[2];
     pnam::Adam adam;
     size_t updates = 0, epoch = 0;
     pnam::Best best[2];

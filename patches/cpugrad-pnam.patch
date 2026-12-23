@@ -32,11 +32,50 @@ index 50e0401..4709de4 100644
  	add_custom_target(gpugrad-shaders DEPENDS ${GPUGRAD_SPIRV})
  
  	set(GPUGRAD_SOURCES
+diff --git a/cpugrad/Graph.h b/cpugrad/Graph.h
+index 9019681..4b9438b 100644
+--- a/cpugrad/Graph.h
++++ b/cpugrad/Graph.h
+@@ -53,6 +53,7 @@ namespace cpugrad
+ 			size_t ReceptiveField = 0;				// the columns lost since the model's input
+ 			GraphOpT<Backend>* Producer = nullptr;	// null for the model's input
+ 			std::string Name;
++			bool FullPrecision = false;		// kept in fp32 by a backend that stores in 16 bits (set when building)
+ 
+ 			// The rest is set when the graph is compiled
+ 			bool Live = false;				// the output depends on it
+@@ -266,6 +267,7 @@ namespace cpugrad
+ 			}
+ 
+ 			Node* GetInput() const { return input; }
++			const std::vector<std::unique_ptr<Node>>& GetNodes() const { return nodes; }
+ 			Node* GetOutput() const { return output; }
+ 			const std::vector<std::unique_ptr<Op>>& GetOps() const { return ops; }
+ 
 diff --git a/cpugrad/GraphPlan.h b/cpugrad/GraphPlan.h
-index ae4a1e7..bc46579 100644
+index ae4a1e7..af66f1c 100644
 --- a/cpugrad/GraphPlan.h
 +++ b/cpugrad/GraphPlan.h
-@@ -321,6 +321,7 @@ namespace cpugrad
+@@ -54,6 +54,18 @@ namespace cpugrad
+ 
+ 				backwardSteps.swap(steps);
+ 
++				for (const auto& node : graph.GetNodes())
++				{
++					if (node->FullPrecision)
++					{
++						for (Storage* storage : { node->Data, node->Gradient })
++						{
++							if (storage != nullptr)
++								storage->FullPrecision = true;
++						}
++					}
++				}
++
+ 				Allocate(context);
+ 			}
+ 
+@@ -321,6 +333,7 @@ namespace cpugrad
  
  				outputNode->Gradient = NewStorage(outputNode);
  				outputNode->Gradient->External = true;
@@ -44,7 +83,7 @@ index ae4a1e7..bc46579 100644
  				outputNode->HasGradient = true;
  
  				for (auto op = executed.rbegin(); op != executed.rend(); ++op)
-@@ -361,6 +362,7 @@ namespace cpugrad
+@@ -361,6 +374,7 @@ namespace cpugrad
  				else
  				{
  					node->Gradient = NewStorage(node);
@@ -52,7 +91,7 @@ index ae4a1e7..bc46579 100644
  				}
  			}
  
-@@ -464,7 +466,9 @@ namespace cpugrad
+@@ -464,7 +478,9 @@ namespace cpugrad
  
  			Ref NewTemporary(const Node* node, size_t numCols)
  			{
@@ -63,7 +102,7 @@ index ae4a1e7..bc46579 100644
  			}
  
  			// Whether the output's gradient isn't needed any more after this, so the input's can replace it. (If it's a sum's,
-@@ -590,6 +594,16 @@ namespace cpugrad
+@@ -590,6 +606,16 @@ namespace cpugrad
  				}
  
  				numReused = buffers.size();
@@ -73,7 +112,7 @@ index ae4a1e7..bc46579 100644
 +				{
 +					if constexpr (requires(Memory& memory) { Traits::SetFormat(memory, true); })
 +					{
-+						if (!storage->External && (storage->FirstStep != SIZE_MAX))
++						if (!storage->External && !storage->FullPrecision && (storage->FirstStep != SIZE_MAX))
 +							Traits::SetFormat(storage->Memory, storage->IsGradient);
 +					}
 +				}
@@ -81,14 +120,15 @@ index ae4a1e7..bc46579 100644
  
  			const size_t numInputCols;
 diff --git a/cpugrad/GraphStep.h b/cpugrad/GraphStep.h
-index abf943c..d9de483 100644
+index abf943c..7336aa3 100644
 --- a/cpugrad/GraphStep.h
 +++ b/cpugrad/GraphStep.h
-@@ -30,6 +30,7 @@ namespace cpugrad
+@@ -30,6 +30,8 @@ namespace cpugrad
  		size_t Size = 0;				// in numbers (on the GPU, per window)
  		typename GraphTraits<Backend>::Memory Memory{};	// set by the plan
  		bool External = false;			// the caller's: the model's input, output and output gradient
 +		bool IsGradient = false;
++		bool FullPrecision = false;		// a node's, so fp32 even with half memory
  
  		// The steps that use it
  		size_t FirstStep = SIZE_MAX;
@@ -113,7 +153,7 @@ index d34d1f3..e72afce 100644
  		}
  
 diff --git a/gpugrad/GpuContext.h b/gpugrad/GpuContext.h
-index e3cfa64..98f52a2 100644
+index e3cfa64..5acbec9 100644
 --- a/gpugrad/GpuContext.h
 +++ b/gpugrad/GpuContext.h
 @@ -106,6 +106,10 @@ namespace gpugrad
@@ -174,7 +214,71 @@ index e3cfa64..98f52a2 100644
  		}
  
  		// count floats into the data buffer at offset (in floats)
-@@ -560,6 +588,26 @@ namespace gpugrad
+@@ -467,6 +495,63 @@ namespace gpugrad
+ 			EndDispatch(shader, false);
+ 		}
+ 
++		// Submit() and Resubmit() without waiting: Finish() waits and returns the GPU time
++		void SubmitStart()
++		{
++			if (!pendingReduces.empty())
++				RecordGradientReduce();
++
++			if (queryPool != VK_NULL_HANDLE)
++				vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool, 1);
++
++			GPU_CHECK(vkEndCommandBuffer(commandBuffer));
++
++			recording = (recording == Recording::WithParameterUpload) ? Recording::ReusableWithParameterUpload : Recording::Reusable;
++
++			device.SubmitNoWait(commandBuffer);
++		}
++
++		void ResubmitStart()
++		{
++			if (!CanResubmit())
++				throw std::logic_error("GPU commands resubmitted without a reusable recording");
++
++			parametersChanged = false;
++
++			device.SubmitNoWait(commandBuffer);
++		}
++
++		double Finish()
++		{
++			device.Wait();
++
++			return ReadTimestamps();
++		}
++
++		// Records copying numWords words of the arena at offset to the host copy (read them with GetHostWords() after
++		// the submit)
++		void RecordDownload(uint32_t offset, size_t numWords)
++		{
++			FlushDeferredBarrier();
++
++			Barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
++
++			VkBufferCopy region{ offset * sizeof(float), offset * sizeof(float), numWords * sizeof(uint32_t) };
++
++			vkCmdCopyBuffer(commandBuffer, memory.buffer, staging.buffer, 1, &region);
++
++			VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
++			barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++			barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
++
++			vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
++		}
++
++		void GetHostWords(uint32_t offset, void* words, size_t numWords)
++		{
++			std::memcpy(words, HostMemory() + offset, numWords * sizeof(uint32_t));
++		}
++
+ 		// Records copying numWords words to the arena at offset (through the host copy), for the kernels after it
+ 		void RecordUpload(uint32_t offset, const void* words, size_t numWords)
+ 		{
+@@ -560,6 +645,26 @@ namespace gpugrad
  			return ReadTimestamps();
  		}
  
@@ -201,7 +305,7 @@ index e3cfa64..98f52a2 100644
  		// Sets numWords words of the arena's host copy at offset: for a recorded upload (RecordUpload()) to copy when
  		// it runs again
  		void SetHostWords(uint32_t offset, const void* words, size_t numWords)
-@@ -836,6 +884,15 @@ namespace gpugrad
+@@ -836,6 +941,15 @@ namespace gpugrad
  		};
  
  		Recording recording = Recording::None;
@@ -217,7 +321,7 @@ index e3cfa64..98f52a2 100644
  		std::vector<GradientBlock> gradientBlocks;
  
  		GpuArena arena;
-@@ -861,6 +918,7 @@ namespace gpugrad
+@@ -861,6 +975,7 @@ namespace gpugrad
  		bool barrierPending = false;
  		bool fullBarriers = false;
  		bool uniformWeights = false;
@@ -310,10 +414,21 @@ index da2860d..4a80004 100644
  	}
  
 diff --git a/gpugrad/GpuDevice.h b/gpugrad/GpuDevice.h
-index 041e6e2..7667940 100644
+index 041e6e2..b20d834 100644
 --- a/gpugrad/GpuDevice.h
 +++ b/gpugrad/GpuDevice.h
-@@ -125,6 +125,7 @@ namespace gpugrad
+@@ -53,8 +53,9 @@ namespace gpugrad
+ 		// discreteOrAppleOnly: throw if there's no discrete GPU or Apple GPU, rather than using another device (such as
+ 		// a PC's integrated GPU, which shares the CPU's memory bandwidth and so trains no faster than it). Apple's GPUs
+ 		// are integrated too, but have much more memory bandwidth than the CPU cores can use.
+-		explicit GpuDevice(bool enableValidation = false, bool discreteOrAppleOnly = false)
++		explicit GpuDevice(bool enableValidation = false, bool discreteOrAppleOnly = false, int index = -1)
+ 		{
++			requestedIndex = index;
+ 			LoadVulkan();
+ 
+ 			VkApplicationInfo appInfo{ VK_STRUCTURE_TYPE_APPLICATION_INFO };
+@@ -125,6 +126,7 @@ namespace gpugrad
  
  		// Whether the driver is RADV, Mesa's for AMD GPUs (the usual one on Linux)
  		bool IsRadv() const { return isRadv; }
@@ -321,15 +436,57 @@ index 041e6e2..7667940 100644
  
  		// Whether a memory type has all these properties
  		bool HasMemoryType(VkMemoryPropertyFlags properties) const
-@@ -223,6 +224,7 @@ namespace gpugrad
+@@ -212,17 +214,30 @@ namespace gpugrad
+ 		}
+ 
+ 		void SubmitAndWait(VkCommandBuffer commandBuffer)
++		{
++			SubmitNoWait(commandBuffer);
++			Wait();
++		}
++
++		// One submit in flight at a time: Wait() for it before the next
++		void SubmitNoWait(VkCommandBuffer commandBuffer)
+ 		{
+ 			VkSubmitInfo submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+ 			submitInfo.commandBufferCount = 1;
+ 			submitInfo.pCommandBuffers = &commandBuffer;
+ 
+ 			GPU_CHECK(vkQueueSubmit(queue, 1, &submitInfo, fence));
++		}
++
++		void Wait()
++		{
+ 			GPU_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+ 			GPU_CHECK(vkResetFences(device, 1, &fence));
  		}
  
  	private:
 +		bool hasStorage16 = false;
++		int requestedIndex = -1;
  		// Destroys what exists (all of it, or what a failed constructor made)
  		void Destroy()
  		{
-@@ -433,7 +435,18 @@ namespace gpugrad
+@@ -305,6 +320,18 @@ namespace gpugrad
+ 					physicalDevice = candidate;
+ 			}
+ 
++			// The index-th device, best first (for programs that use more than one)
++			if (requestedIndex >= 0)
++			{
++				std::vector<VkPhysicalDevice> sorted = devices;
++				std::stable_sort(sorted.begin(), sorted.end(), [&](VkPhysicalDevice a, VkPhysicalDevice b) { return rank(a) > rank(b); });
++
++				if ((size_t)requestedIndex >= sorted.size())
++					throw std::runtime_error("No Vulkan device with that index");
++
++				physicalDevice = sorted[requestedIndex];
++			}
++
+ 			if (discreteOrAppleOnly && (rank(physicalDevice) == 0))
+ 			{
+ 				VkPhysicalDeviceProperties props;
+@@ -433,7 +460,18 @@ namespace gpugrad
  			queueInfo.queueCount = 1;
  			queueInfo.pQueuePriorities = &priority;
  
@@ -404,7 +561,7 @@ index 4b157cd..3982729 100644
  
  		private:
 diff --git a/gpugrad/GpuMrStft.h b/gpugrad/GpuMrStft.h
-index 23f8375..da84756 100644
+index 23f8375..09b6864 100644
 --- a/gpugrad/GpuMrStft.h
 +++ b/gpugrad/GpuMrStft.h
 @@ -26,13 +26,18 @@ namespace gpugrad
@@ -461,13 +618,14 @@ index 23f8375..da84756 100644
  		}
  
  		// The size of a window's target spectra, in floats
-@@ -133,6 +158,14 @@ namespace gpugrad
+@@ -133,6 +158,15 @@ namespace gpugrad
  			const uint32_t numWindows = (uint32_t)context.GetNumWindows();
  			const double globalScale = lossScale * weight / (double)NumResolutions;
  
 +			if (convergenceWeight != 0)
 +			{
 +				RecordWithConvergence(offsetsTable, output, targetShift, numActive, globalScale);
++				RecordGradientFromNorms(globalScale, numWindows);
 +				RecordOverlapAdd(dOutput, numActive);
 +
 +				return;
@@ -476,11 +634,49 @@ index 23f8375..da84756 100644
  			for (const Resolution& res : resolutions)
  			{
  				const size_t n = res.config.FftSize;
-@@ -150,6 +183,14 @@ namespace gpugrad
+@@ -150,6 +184,52 @@ namespace gpugrad
  					push, (uint32_t)res.numFrames, numWindows);
  			}
  
 +			RecordOverlapAdd(dOutput, numActive);
++		}
++
++		// A batch split over devices: record RecordNorms(), submit, read each device's norms (GetNorms()), combine them
++		// (square root of the sum of the squares), then SetNorms() and RecordRest(). lossScale is 1 / the whole batch.
++		void RecordNorms(uint32_t offsetsTable, const GpuSpan<1>& output, uint32_t targetShift, double lossScale)
++		{
++			const uint32_t numWindows = (uint32_t)context.GetNumWindows();
++
++			RecordWithConvergence(offsetsTable, output, targetShift, numWindows, lossScale * weight / (double)NumResolutions);
++
++			for (const Resolution& res : resolutions)
++				context.RecordDownload(res.norms, 2);
++		}
++
++		void GetNorms(float* norms)
++		{
++			for (size_t r = 0; r < resolutions.size(); r++)
++				context.GetHostWords(resolutions[r].norms, norms + 2 * r, 2);
++		}
++
++		void SetNorms(const float* norms)
++		{
++			for (size_t r = 0; r < resolutions.size(); r++)
++				context.SetHostWords(resolutions[r].norms, norms + 2 * r, 2);
++		}
++
++		void RecordRest(const GpuSpan<1>& dOutput, double lossScale, size_t totalWindows)
++		{
++			float norms[2 * NumResolutions];
++
++			for (size_t r = 0; r < resolutions.size(); r++)
++			{
++				context.GetHostWords(resolutions[r].norms, norms + 2 * r, 2);
++				context.RecordUpload(resolutions[r].norms, norms + 2 * r, 2);
++			}
++
++			RecordGradientFromNorms(lossScale * weight / (double)NumResolutions, totalWindows);
++			RecordOverlapAdd(dOutput, context.GetNumWindows());
 +		}
 +
 +	private:
@@ -491,7 +687,7 @@ index 23f8375..da84756 100644
  			struct
  			{
  				uint32_t dOutOffset, dOutStride, numSamples, numActive, frames0, numFrames0, frames1, numFrames1, frames2, numFrames2;
-@@ -165,7 +206,57 @@ namespace gpugrad
+@@ -165,7 +245,69 @@ namespace gpugrad
  			context.Dispatch("mrstft_overlap_add", specialization, push, NumGroups(numSamples), numWindows);
  		}
  
@@ -531,6 +727,18 @@ index 23f8375..da84756 100644
 +				context.Dispatch("mrstft_norms", {}, push, 1, 1);
 +			}
 +
++
++		}
++
++		void RecordGradientFromNorms(double globalScale, size_t totalWindows)
++		{
++			const uint32_t numWindows = (uint32_t)context.GetNumWindows();
++
++			auto specialization = [](const Resolution& res)
++				{
++					return std::vector<uint32_t>{ (uint32_t)res.config.FftSize, (uint32_t)TwiddleTableSize, (uint32_t)res.config.WindowSize, (uint32_t)res.config.HopSize };
++				};
++
 +			for (const Resolution& res : resolutions)
 +			{
 +				const size_t n = res.config.FftSize;
@@ -541,7 +749,7 @@ index 23f8375..da84756 100644
 +					float logScale, floorPower, scale, convergenceScale;
 +				} push = { res.frames, (uint32_t)res.numFrames, twiddleTable, res.hannTable, res.target, res.residual, res.norms,
 +					(float)(logMagWeight * ((double)n * 0.5) / (double)(res.numFrames * NumBins(res.config))), FloorPower(res.config),
-+					(float)(globalScale / (double)n), (float)(convergenceWeight * (double)n * 0.5 * (double)numWindows) };
++					(float)(globalScale / (double)n), (float)(convergenceWeight * (double)n * 0.5 * (double)totalWindows) };
 +
 +				context.Dispatch("mrstft_gradient", specialization(res), push, (uint32_t)res.numFrames, numWindows);
 +			}
@@ -550,7 +758,7 @@ index 23f8375..da84756 100644
  		static constexpr size_t NumResolutions = 3;		// NUM_RESOLUTIONS in mrstft_overlap_add.comp
  		static constexpr size_t TwiddleTableSize = 2048;	// the largest FFT size the kernels support
  
-@@ -177,6 +268,10 @@ namespace gpugrad
+@@ -177,6 +319,10 @@ namespace gpugrad
  			std::vector<float> hann;
  			uint32_t hannTable = 0;		// arena offsets
  			uint32_t frames = 0;
@@ -561,7 +769,7 @@ index 23f8375..da84756 100644
  		};
  
  		// cpugrad's framing (StftFrameProcessor): reflect padding by FftSize / 2 on each side
-@@ -304,5 +399,6 @@ namespace gpugrad
+@@ -304,5 +450,6 @@ namespace gpugrad
  		double weight = 0;
  		double logMagWeight = 1;
  		double floorDb = MrStftNoFloorDb;

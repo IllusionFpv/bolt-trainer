@@ -44,6 +44,10 @@ Ingresso, uscita, loss, spettri, pesi e Adam restano in fp32. I kernel a 16 bit 
 `-DHALF`. Nei programmi di prova si accende con `PNAM_16BIT=1` (`compare_engine.py` usa soglie più larghe). Sul TS808, solo Full,
 200 epoche: ESR 0,0088, identico rivalutando il modello a 32 bit; il Lite a 16 bit non è ancora verificato.
 
+**Colab e Kaggle**: `scripts/colab/vulkan_cloud.py` compila `pnam_train` sul kernel (`pack_snello.py` fa lo zip dei
+sorgenti); solo compilazione, per prova: `python vulkan_cloud.py --compila trainer_snello.zip CARTELLA`. Su Linux va
+indicato il loader di sistema (`libvulkan.so.1`), perché l'SDK scaricato non lo contiene. Non ancora provato in cloud.
+
 Sa fare: HyperA2 e A2 statico (packed), loss mse e dual_file_esr, Adam, scelta del migliore per validazione. Il resto lo
 rifiuta. Manca: creazione dei pesi iniziali (oggi dal template di
 ParaNAM), `train_esr` nei metadati. `resources/loudness_input.wav` viene da neural-amp-modeler (MIT).
