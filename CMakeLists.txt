@@ -1,4 +1,4 @@
-# Trainer snello per i NAM parametrici (docs/studio.md, "Trainer snello"). SPDX-License-Identifier: GPL-3.0-only
+# Trainer Bolt per i NAM parametrici (docs/studio.md, "Trainer Bolt"). SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.19)
 project(pnam_trainer CXX)
 
