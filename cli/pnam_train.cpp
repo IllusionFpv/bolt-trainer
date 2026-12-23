@@ -83,10 +83,18 @@ public:
             second = std::make_unique<gpugrad::GpuDevice>(false, false, std::string(gpus) == "2" ? 1 : 0);
             std::printf("Batch diviso: %s + %s\n", device.GetName().c_str(), second->GetName().c_str());
         }
-        lite = std::make_unique<pnam::GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half);
-        lite->SetData(data.values.data(), data.values.size());
-        full = std::make_unique<pnam::GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half);
-        full->SetData(data.values.data(), data.values.size());
+        if (!job.active[0] || !job.active[1])
+            std::printf("Si addestra solo %s\n", job.active[1] ? "il Full" : "il Lite");
+        if (job.active[0])
+        {
+            lite = std::make_unique<pnam::GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half);
+            lite->SetData(data.values.data(), data.values.size());
+        }
+        if (job.active[1])
+        {
+            full = std::make_unique<pnam::GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half);
+            full->SetData(data.values.data(), data.values.size());
+        }
         if (second)
         {
             auto part = [&](auto& pair, gpugrad::GpuDevice& on, float headScale)
@@ -96,10 +104,16 @@ public:
                     pair->SetData(data.values.data(), data.values.size());
                     pair->SetSplit(job.batch);
                 };
-            part(liteParts[0], device, job.headScale[0]);
-            part(liteParts[1], *second, job.headScale[0]);
-            part(fullParts[0], device, job.headScale[1]);
-            part(fullParts[1], *second, job.headScale[1]);
+            if (job.active[0])
+            {
+                part(liteParts[0], device, job.headScale[0]);
+                part(liteParts[1], *second, job.headScale[0]);
+            }
+            if (job.active[1])
+            {
+                part(fullParts[0], device, job.headScale[1]);
+                part(fullParts[1], *second, job.headScale[1]);
+            }
         }
     }
 
@@ -124,6 +138,8 @@ public:
 
         for (size_t side = 0; side < 2; side++)
         {
+            if (!job.active[side])
+                continue;
             pnam::Branch& branch = job.branches[side];
             auto t0 = std::chrono::steady_clock::now();
             const Vector& weights = branch.Forward(capture.controls);
@@ -163,6 +179,8 @@ public:
         for (size_t side = 0; side < 2; side++)
             for (const auto& [from, to] : job.inactive[side])
             {
+                if (!job.active[side])
+                    continue;
                 std::fill(perBranch[side][0].begin() + from, perBranch[side][0].begin() + to, 0.0f);
                 kept.insert(kept.end(), job.branches[side].params[0].begin() + from, job.branches[side].params[0].begin() + to);
             }
@@ -171,6 +189,8 @@ public:
         for (size_t side = 0; side < 2; side++)
             for (const auto& [from, to] : job.inactive[side])
             {
+                if (!job.active[side])
+                    continue;
                 std::copy_n(value, to - from, job.branches[side].params[0].begin() + from);
                 value += to - from;
             }
@@ -197,6 +217,8 @@ public:
 
             for (size_t side = 0; side < 2; side++)
             {
+                if (!job.active[side])
+                    continue;
                 const Vector& weights = job.branches[side].Forward(capture.controls);
                 Vector outputs(job.batch * job.frames);
                 std::vector<size_t> starts(job.batch);
@@ -301,7 +323,8 @@ public:
             for (Vector& p : job.branches[side].params)
             {
                 in.Floats(p, p.size());
-                sizes.push_back(p.size());
+                if (job.active[side])    // Adam ha solo i pesi che si addestrano
+                    sizes.push_back(p.size());
             }
             in.Value(best[side].esr);
             in.Value(best[side].epoch);
@@ -329,13 +352,13 @@ public:
 
         for (size_t side = 0; side < 2; side++)
         {
-            if (!(esr[side] < best[side].esr))
+            if (!job.active[side] || !(esr[side] < best[side].esr))
                 continue;
             pnam::Branch& branch = job.branches[side];
             best[side] = { esr[side], epoch, pnam::Chunk(branch, job.headScale[side]), Measure(side, branch.Forward(nominal)) };
             changed = true;
         }
-        if (changed && best[0].epoch && best[1].epoch)
+        if (changed && (!job.active[0] || best[0].epoch) && (!job.active[1] || best[1].epoch))
             pnam::WriteAtomic(pnamPath, pnam::BuildPnam(job, best, "pnam_train (" + DeviceName() + ")"));
         return changed;
     }
@@ -343,10 +366,12 @@ public:
     void Train(size_t epochs, const pnam::fs::path& jobDir)
     {
         const pnam::fs::path checkpoint = jobDir / "pnam-resume.bin", pnamPath = jobDir / "member-0" / (job.isStatic ? "model.nam" : "model_parametric.pnam");
+        const size_t primary = job.active[1] ? 1 : 0;    // la larghezza che dà ESR "migliore" ed export
         if (pnam::fs::exists(checkpoint))
         {
             LoadCheckpoint(checkpoint);
-            std::printf("Ripresa dall'epoca %zu (migliore Full %.6f all'epoca %llu)\n", epoch, best[1].esr, (unsigned long long)best[1].epoch);
+            std::printf("Ripresa dall'epoca %zu (migliore %s %.6f all'epoca %llu)\n", epoch, primary ? "Full" : "Lite", best[primary].esr,
+                (unsigned long long)best[primary].epoch);
         }
         pnam::Control control(jobDir, DeviceName());
         control.Resume(epoch);
@@ -420,20 +445,22 @@ public:
             const bool improved = Keep({ esrLite, esrFull }, pnamPath);
             SaveCheckpoint(checkpoint);
             control.Save("resume-0.json", { { "completed_epoch", epoch }, { "restart_epoch", epoch + 1 }, { "global_step", updates },
-                { "adam_step", adam.step }, { "best_esr", best[1].esr } });
+                { "adam_step", adam.step }, { "best_esr", best[primary].esr } });
             const auto end = std::chrono::steady_clock::now();
 
             const double training = std::chrono::duration<double>(middle - begin).count();
-            std::printf("Epoca %zu/%zu: %zu passi, %.1f it/s, %.1f s + validazione %.1f s | ESR Full=%.6f Lite=%.6f%s\n", epoch, epochs,
-                batches.size(), batches.size() / training, training, std::chrono::duration<double>(end - middle).count(), esrFull, esrLite,
-                improved ? " (migliore)" : "");
+            auto text = [&](size_t side, double esr) { return job.active[side] ? std::to_string(esr) : std::string("-"); };
+            std::printf("Epoca %zu/%zu: %zu passi, %.1f it/s, %.1f s + validazione %.1f s | ESR Full=%s Lite=%s%s\n", epoch, epochs,
+                batches.size(), batches.size() / training, training, std::chrono::duration<double>(end - middle).count(),
+                text(1, esrFull).c_str(), text(0, esrLite).c_str(), improved ? " (migliore)" : "");
             PrintProfile(training, batches.size());
             std::fflush(stdout);
-            control.Epoch(epoch, esrFull, esrLite, best[1].esr);
+            control.Epoch(epoch, job.active[1] ? pnam::Json(esrFull) : pnam::Json(), job.active[0] ? pnam::Json(esrLite) : pnam::Json(),
+                best[primary].esr);
             const double seconds = std::chrono::duration<double>(end - begin).count();
             control.Write({ { "batches_completed", batches.size() }, { "batch_fraction", 1 },
                 { "iterations_per_second", batches.size() / training }, { "eta", (double)(epochs - epoch) * seconds },
-                { "export", best[1].epoch ? pnam::Json(pnam::Utf8(pnamPath)) : pnam::Json() } });
+                { "export", best[primary].epoch ? pnam::Json(pnam::Utf8(pnamPath)) : pnam::Json() } });
         }
         control.Write({ { "status", "completed" }, { "eta", 0 } });
     }
@@ -450,8 +477,10 @@ public:
                     t.record / steps, t.submit / steps, t.gpu / steps, t.read / steps);
                 t = {};
             };
-        print("Lite", lite->times);
-        print("Full", full->times);
+        if (lite)
+            print("Lite", lite->times);
+        if (full)
+            print("Full", full->times);
         std::printf("\n    resto %.0f\n", (seconds * 1e6 - accounted) / steps);
         conditioner = optimizer = 0;
     }

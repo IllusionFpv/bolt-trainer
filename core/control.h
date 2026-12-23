@@ -42,9 +42,11 @@ public:
         progress["completed_epoch"] = epoch;
     }
 
-    void Epoch(size_t epoch, double full, double lite, double bestFull)
+    // full o lite: null se quella larghezza non si addestra. best: l'ESR migliore di Full (di Lite se c'è solo lei)
+    void Epoch(size_t epoch, const Json& full, const Json& lite, double bestFull)
     {
-        progress["esr_history"].push_back({ { "epoch", epoch }, { "full", full }, { "lite", lite }, { "mean", (full + lite) / 2 } });
+        const double mean = full.is_null() ? lite.get<double>() : lite.is_null() ? full.get<double>() : (full.get<double>() + lite.get<double>()) / 2;
+        progress["esr_history"].push_back({ { "epoch", epoch }, { "full", full }, { "lite", lite }, { "mean", mean } });
         progress["completed_epoch"] = epoch;
         progress["epoch"] = epoch;
         progress["best_esr"] = bestFull;

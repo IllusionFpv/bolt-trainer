@@ -102,6 +102,7 @@ struct Job
 {
     std::vector<Capture> train, validation;
     Json payload;            // il modello del template, per il .pnam
+    bool active[2] = { true, true };    // [Lite, Full]: quali si addestrano ed esportano
     Json metadata;           // spec.model.metadata
     Json advanced;           // preferences.advanced_training
     int sampleRate = 48000;
@@ -327,7 +328,11 @@ inline Job LoadJob(const fs::path& jobDir, const fs::path& dataDir)
     Require(options.value("optimizer", "Adam") == "Adam", "solo Adam");
     Require(!learning.value("snr_weighted_loss_normalization", false), "snr_weighted_loss_normalization");
     Require(options.value("checkpoint_method", "validation") == "validation", "checkpoint_method (solo validation)");
-    Require(options.value("a2_flavor", "packed") == "packed", "a2_flavor (solo packed)");
+    const std::string flavor = options.value("a2_flavor", "packed");    // larghezze da addestrare
+    Require(flavor == "packed" || flavor == "full" || flavor == "lite", "a2_flavor " + flavor);
+    Require(flavor == "packed" || !job.isStatic, "a2_flavor full o lite: solo nei parametrici");
+    job.active[0] = flavor != "full";    // Lite
+    job.active[1] = flavor != "lite";    // Full
 
     job.payload = payload;
     job.templatePath = jobDir / "fast-cpu-template.json";

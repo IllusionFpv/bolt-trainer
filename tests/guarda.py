@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-OURS = re.compile(r"^Epoca (\d+)/(\d+): \d+ passi, ([0-9.]+) it/s.*?ESR Full=([0-9.]+) Lite=([0-9.]+)")
+OURS = re.compile(r"^Epoca (\d+)/(\d+): \d+ passi, ([0-9.]+) it/s.*?ESR Full=([0-9.]+|-) Lite=([0-9.]+|-)")
 PARANAM = re.compile(r"Epoch (\d+)/(\d+) \|.*?([0-9.]+) it/s \| Validation ESR \| Full=([0-9.e-]+) \| Lite=([0-9.e-]+)")
 # il profilo di pnam_train quando la GPU non fa niente per il Lite
 IDLE_LITE = re.compile(r"Lite: scrittura 0, registrazione 0, invio e attesa 0 \(GPU 0\)")
@@ -28,7 +28,9 @@ def read(path: Path, epochs):
     rows, channels = [], ""
     for line in text.split("\n"):
         if m := OURS.match(line) or PARANAM.search(line):
-            rows.append(("Full+Lite", int(m[1]), int(m[2]), f"{float(m[3]):.0f} it/s", float(m[4]), float(m[5])))
+            full, lite = (None if x == "-" else float(x) for x in (m[4], m[5]))
+            kind = "solo Lite" if full is None else "solo Full" if lite is None else "Full+Lite"
+            rows.append((kind, int(m[1]), int(m[2]), f"{float(m[3]):.0f} it/s", full, lite))
         elif line.startswith("=== "):
             channels = line.split()[1]
         elif m := MIKE.match(line):

@@ -142,8 +142,11 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const std::s
     if (job.isStatic)
         return BuildNam(job, best, backend);
     Json payload = job.payload;
-    Vector weights = best[0].chunk;
-    weights.insert(weights.end(), best[1].chunk.begin(), best[1].chunk.end());
+    const bool packed = job.active[0] && job.active[1];
+    const size_t main = job.active[1] ? 1 : 0;
+    Vector weights = packed ? best[0].chunk : best[main].chunk;
+    if (packed)
+        weights.insert(weights.end(), best[1].chunk.begin(), best[1].chunk.end());
     Json& list = payload["weights"] = Json::array();
     for (float value : weights)
         list.push_back(Compact(value));
@@ -168,9 +171,10 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const std::s
                 target["loudness"] = level.loudness;
             target["gain"] = level.gain;
         };
-    for (size_t side = 0; side < 2; side++)
-        level(payload["config"]["submodels"][side]["metadata"], best[side].level);
-    level(metadata, best[1].level);
+    if (packed)
+        for (size_t side = 0; side < 2; side++)
+            level(payload["config"]["submodels"][side]["metadata"], best[side].level);
+    level(metadata, best[main].level);
 
     metadata["training"] = { { "backend", backend }, { "optimizer", "Adam" }, { "waveform_loss", job.waveform },
         { "mrstft_weight", job.mrstftWeight },
@@ -178,6 +182,19 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const std::s
         { "epoch", best[1].epoch }, { "epoch_full", best[1].epoch }, { "epoch_lite", best[0].epoch },
         { "checkpoint_method", "validation" },
         { "checkpoint_alpha", job.advanced.value("checkpoint_alpha", 0.75) }, { "deterministic_training", false }, { "advanced_training", job.advanced } };
+    if (!packed)
+    {
+        // come select_export del ParaNAM Trainer: nel file resta la sola larghezza addestrata
+        Json& training = metadata["training"];
+        const std::string name = main ? "full" : "lite", other = main ? "lite" : "full";
+        for (const std::string field : { "validation_esr_", "epoch_" })
+            training.erase(field + other);
+        training["epoch"] = best[main].epoch;
+        training["a2_flavor"] = name;
+        const Json child = payload.at("config").at("submodels").at(main);
+        payload["architecture"] = child.at("architecture");
+        payload["config"] = child.at("config");
+    }
     return payload.dump();
 }
 
