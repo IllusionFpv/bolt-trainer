@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // pnam_train JOB [--dati DIR] [--epochs N]     addestra il job (spec.json + fast-cpu-template.json). Scrive in JOB:
 //                                              member-0/model_parametric.pnam (il migliore) e pnam-resume.bin (a fine
-//                                              epoca); se il checkpoint c'e' gia', riprende da li'
+//                                              epoca); se il checkpoint c'e' gia', riprende da li'. Avanzamento in
+//                                              progress.json; command.json {"action": "pause"|"stop"} lo ferma (control.h)
 // pnam_train JOB [--dati DIR] --check DIR      esegue i passi di DIR/batches.txt e scrive grad1.f32 e params.f32
 //                                              (confronto col worker del ParaNAM Trainer: tests/compare_train.py)
 // pnam_train JOB [--dati DIR] --misura FILE    loudness e gain di un .pnam dello stesso job (tests/compare_export.py)
@@ -16,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "control.h"
 #include "export.h"
 #include "gpu_a2.h"
 #include "job.h"
@@ -317,6 +319,19 @@ public:
             LoadCheckpoint(checkpoint);
             std::printf("Ripresa dall'epoca %zu (migliore Full %.6f all'epoca %llu)\n", epoch, best[1].esr, (unsigned long long)best[1].epoch);
         }
+        pnam::Control control(jobDir, DeviceName());
+        control.Resume(epoch);
+
+        // Ferma subito: l'epoca a metà si butta, si riparte dal checkpoint dell'ultima finita (come il worker)
+        auto interrupted = [&]
+            {
+                const std::string request = control.Request();
+                if (request.empty())
+                    return false;
+                control.Write({ { "status", request == "pause" ? "paused" : "stopped" }, { "eta", nullptr }, { "batch_fraction", 0 } });
+                std::printf("%s dopo l'epoca %zu\n", request == "pause" ? "In pausa" : "Fermato", epoch);
+                return true;
+            };
 
         while (epoch < epochs)
         {
@@ -347,14 +362,36 @@ public:
                     pnam::Require(n == batch.size(), "--ordine: righe mancanti o corte");
                 }
 
+            control.Write({ { "status", "running" }, { "epoch", epoch + 1 }, { "epochs", epochs }, { "train_batches", batches.size() },
+                { "batches_completed", 0 }, { "batch_fraction", 0 } });
             const auto begin = std::chrono::steady_clock::now();
-            for (const auto& batch : batches)
-                Step(batch.data());
+            auto checked = begin, reported = begin;
+            for (size_t done = 0; done < batches.size(); done++)
+            {
+                const auto now = std::chrono::steady_clock::now();
+                if (done == 0 || now - checked >= std::chrono::milliseconds(250))
+                {
+                    if (interrupted())
+                        return;
+                    checked = now;
+                }
+                Step(batches[done].data());
+                if (std::chrono::duration<double>(now - reported).count() >= 0.5)
+                {
+                    const double speed = (done + 1) / std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+                    control.Write({ { "batches_completed", done + 1 }, { "batch_fraction", (double)(done + 1) / batches.size() },
+                        { "iterations_per_second", speed },
+                        { "eta", ((double)(epochs - epoch) * batches.size() - (done + 1)) / speed } });
+                    reported = now;
+                }
+            }
             const auto middle = std::chrono::steady_clock::now();
             const auto [esrLite, esrFull] = Validate();
             epoch++;
             const bool improved = Keep({ esrLite, esrFull }, pnamPath);
             SaveCheckpoint(checkpoint);
+            control.Save("resume-0.json", { { "completed_epoch", epoch }, { "restart_epoch", epoch + 1 }, { "global_step", updates },
+                { "adam_step", adam.step }, { "best_esr", best[1].esr } });
             const auto end = std::chrono::steady_clock::now();
 
             const double training = std::chrono::duration<double>(middle - begin).count();
@@ -363,7 +400,13 @@ public:
                 improved ? " (migliore)" : "");
             PrintProfile(training, batches.size());
             std::fflush(stdout);
+            control.Epoch(epoch, esrFull, esrLite, best[1].esr);
+            const double seconds = std::chrono::duration<double>(end - begin).count();
+            control.Write({ { "batches_completed", batches.size() }, { "batch_fraction", 1 },
+                { "iterations_per_second", batches.size() / training }, { "eta", (double)(epochs - epoch) * seconds },
+                { "export", best[1].epoch ? pnam::Json(pnam::Utf8(pnamPath)) : pnam::Json() } });
         }
+        control.Write({ { "status", "completed" }, { "eta", 0 } });
     }
 
     // Microsecondi per passo, dall'inizio dell'ultima epoca

@@ -34,7 +34,11 @@ python trainer\tests\compare_train.py pnam_train.exe CARTELLA_JOB CARTELLA_WAV
 Scrive in CARTELLA_JOB: `member-0/model_parametric.pnam` (o `model.nam`) e `pnam-resume.bin` (riprende da lì): usare una
 copia del job, non quello di ParaNAM.
 
+Avanzamento e comandi (`core/control.h`): scrive `progress.json` e `resume-0.json` e legge `command.json`
+({"action": "pause" | "stop"}), come il worker di ParaNAM; l'epoca a metà si butta. Nello studio:
+`vforge set A/D 'addestramento.motore="snello"'` (solo PC; `scripts/train_pc/vulkan_job.py --snello` prepara il job).
+
 Sa fare: HyperA2 e A2 statico (packed), loss mse e dual_file_esr, Adam, scelta del migliore per validazione. Il resto lo
-rifiuta. Manca: avanzamento e comandi (progress.json, command.json), creazione dei pesi iniziali (oggi dal template di
+rifiuta. Manca: creazione dei pesi iniziali (oggi dal template di
 ParaNAM), `train_esr` nei metadati. `resources/loudness_input.wav` viene da neural-amp-modeler (MIT).
 
