@@ -30,6 +30,8 @@ public:
             std::chrono::duration<double>(progress.value("elapsed", 0.0)));
     }
 
+    Json History() const { return progress.value("esr_history", Json::array()); }
+
     // La cronologia fino all'epoca del checkpoint da cui si riparte (il resto si rifà)
     void Resume(size_t epoch)
     {

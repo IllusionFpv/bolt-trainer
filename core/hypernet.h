@@ -147,6 +147,9 @@ public:
         return result;
     }
 
+    // Dopo Forward(): l'ingresso di ogni strato della MLP (per la schermata)
+    const std::vector<Vector>& Inputs() const { return inputs; }
+
     size_t Positions() const
     {
         size_t pos = 0;

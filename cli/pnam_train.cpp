@@ -15,12 +15,15 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "control.h"
 #include "export.h"
 #include "gpu_a2.h"
 #include "job.h"
+#include "onda.h"
+#include "schermata.h"
 
 using pnam::Vector;
 
@@ -59,6 +62,81 @@ struct Window
 {
     size_t capture, position;
 };
+
+// La rete per le viste della schermata: il Full, o il Lite se si addestra solo lui
+void Picture(pnam::Screen& screen, pnam::Job& job)
+{
+    const size_t side = job.active[1] ? 1 : 0, channels = side ? 8 : 3;
+    pnam::Branch& branch = job.branches[side];
+    static const int kernels[] = { 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6 };
+    static const int dilations[] = { 1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239 };
+    pnam::Screen::Net& net = screen.net;
+    net.name = side ? "Full" : "Lite";
+
+    // ordine .nam: rechannel, poi per strato convoluzione, ingresso delle condizioni e 1x1, poi la testa
+    size_t at = channels;
+    for (size_t l = 0; l < 23; l++)
+    {
+        const size_t size = channels * channels * kernels[l] + channels + channels + channels * channels + channels;
+        net.layers.push_back({ at, at + size });
+        net.dilations.push_back(dilations[l]);
+        at += size;
+    }
+    if (at + channels * 16 + 1 != branch.params[0].size())
+    {
+        net.layers.clear(), net.dilations.clear();
+        return;    // rete di un'altra forma: niente viste
+    }
+    net.generated = branch.Positions();
+    // ingresso e uscita dei dati hanno fondi scala diversi (dBu): si riportano agli stessi volt
+    double volts = 1;
+    if (job.metadata.contains("input_level_dbu") && job.metadata.contains("output_level_dbu")
+        && job.metadata["input_level_dbu"].is_number() && job.metadata["output_level_dbu"].is_number())
+        volts = std::pow(10.0, (job.metadata["output_level_dbu"].get<double>() - job.metadata["input_level_dbu"].get<double>()) / 20);
+    net.play = [channels, scale = job.headScale[side], volts](const std::vector<float>& weights, const std::vector<float>& input)
+        {
+            std::vector<float> out = pnam::Wave(weights, (int)channels, scale, input);
+            for (float& v : out)
+                v = (float)(v * volts);
+            return out;
+        };
+
+    const pnam::Json specs = job.payload.at("config").at("params");
+    for (const pnam::Json& spec : specs)
+    {
+        pnam::Screen::Net::Knob knob;
+        knob.name = spec.at("name");
+        knob.steps = spec.value("type", "continuous") == "switch";
+        knob.low = knob.steps ? 0 : spec.at("min").get<double>();
+        knob.high = knob.steps ? (double)spec.at("enum_names").size() - 1 : spec.at("max").get<double>();
+        const pnam::Json& start = spec.at("default");
+        if (knob.steps && start.is_string())
+            knob.nominal = (double)(std::find(spec.at("enum_names").begin(), spec.at("enum_names").end(), start) - spec.at("enum_names").begin());
+        else
+            knob.nominal = start.get<double>();
+        knob.value = knob.nominal;
+        net.knobs.push_back(knob);
+    }
+    net.read = [&branch, specs](const std::vector<double>& values, std::vector<float>& weights, std::vector<float>& hidden)
+        {
+            pnam::Json named = pnam::Json::object();
+            for (size_t i = 0; i < values.size(); i++)
+                named[specs[i].at("name").get<std::string>()] = values[i];
+            weights = branch.Forward(pnam::Controls(named, specs));
+            hidden = branch.Inputs().size() > 1 ? branch.Inputs()[1] : std::vector<float>();
+        };
+}
+
+// Le righe del pannello di [i]
+void Describe(pnam::Screen& screen, const pnam::Job& job, const pnam::fs::path& dir, const std::string& device)
+{
+    screen.info = { "scheda: " + device,
+        std::string("rete: ") + (!job.active[0] ? "solo Full" : !job.active[1] ? "solo Lite" : "Full + Lite")
+            + (job.half ? "   attivazioni a 16 bit" : "   32 bit"),
+        "catture: " + std::to_string(job.train.size()) + "   validazioni: " + std::to_string(job.validation.size()),
+        "batch: " + std::to_string(job.batch) + "   NY: " + std::to_string(job.frames) + " campioni",
+        "lavoro: " + pnam::Utf8(dir) };
+}
 
 class Trainer
 {
@@ -376,10 +454,37 @@ public:
         pnam::Control control(jobDir, DeviceName());
         control.Resume(epoch);
 
+        pnam::Screen screen;
+        pnam::Screen::State view;
+        view.epochs = epochs;
+        view.epoch = epoch;
+        if (screen)
+        {
+            screen.full.active = job.active[1];
+            screen.lite.active = job.active[0];
+            Describe(screen, job, jobDir, DeviceName());
+            screen.info.push_back("modello: " + pnam::Utf8(pnamPath));
+            for (const pnam::Json& record : control.History())
+            {
+                if (job.active[1] && record.at("full").is_number())
+                    screen.full.history.push_back(record.at("full"));
+                if (job.active[0] && record.at("lite").is_number())
+                    screen.lite.history.push_back(record.at("lite"));
+            }
+            screen.full.best = best[1].esr, screen.full.bestEpoch = (size_t)best[1].epoch;
+            screen.lite.best = best[0].esr, screen.lite.bestEpoch = (size_t)best[0].epoch;
+        }
+        if (screen && !job.isStatic)
+        {
+            Picture(screen, job);
+            screen.Snapshot();
+        }
+        bool quit = false;    // chiesto da tastiera
+
         // Ferma subito: l'epoca a metà si butta, si riparte dal checkpoint dell'ultima finita (come il worker)
         auto interrupted = [&]
             {
-                const std::string request = control.Request();
+                const std::string request = quit ? std::string("stop") : control.Request();
                 if (request.empty())
                     return false;
                 control.Write({ { "status", request == "pause" ? "paused" : "stopped" }, { "eta", nullptr }, { "batch_fraction", 0 } });
@@ -418,24 +523,53 @@ public:
 
             control.Write({ { "status", "running" }, { "epoch", epoch + 1 }, { "epochs", epochs }, { "train_batches", batches.size() },
                 { "batches_completed", 0 }, { "batch_fraction", 0 } });
-            const auto begin = std::chrono::steady_clock::now();
+            auto begin = std::chrono::steady_clock::now();
             auto checked = begin, reported = begin;
+            char pressed = 0;
+            view.step = 0;
+            view.steps = batches.size();
+            screen.Draw(view);
             for (size_t done = 0; done < batches.size(); done++)
             {
                 const auto now = std::chrono::steady_clock::now();
                 if (done == 0 || now - checked >= std::chrono::milliseconds(250))
                 {
+                    char key = pressed ? pressed : screen.Key();
+                    pressed = 0;
+                    if (key == 'p')
+                    {
+                        // Pausa sul posto: la scheda resta ferma e il tempo non conta nella velocità
+                        const auto since = std::chrono::steady_clock::now();
+                        view.paused = true;
+                        screen.Draw(view);
+                        do
+                        {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                            key = screen.Key();
+                        } while (key == 0 && control.Request().empty());
+                        view.paused = false;
+                        begin += std::chrono::steady_clock::now() - since;
+                        screen.Draw(view);
+                    }
+                    quit = quit || key == 'q';
                     if (interrupted())
                         return;
                     checked = now;
                 }
                 Step(batches[done].data());
+                if (const char key = screen.Key())    // le viste rispondono subito; p e q li tratta il giro dopo
+                    pressed = key;
+                screen.Tick();
                 if (std::chrono::duration<double>(now - reported).count() >= 0.5)
                 {
                     const double speed = (done + 1) / std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
                     control.Write({ { "batches_completed", done + 1 }, { "batch_fraction", (double)(done + 1) / batches.size() },
                         { "iterations_per_second", speed },
                         { "eta", ((double)(epochs - epoch) * batches.size() - (done + 1)) / speed } });
+                    view.step = done + 1;
+                    view.speed = speed;
+                    view.eta = ((double)(epochs - epoch) * batches.size() - (done + 1)) / speed;
+                    screen.Draw(view);
                     reported = now;
                 }
             }
@@ -450,19 +584,38 @@ public:
 
             const double training = std::chrono::duration<double>(middle - begin).count();
             auto text = [&](size_t side, double esr) { return job.active[side] ? std::to_string(esr) : std::string("-"); };
-            std::printf("Epoca %zu/%zu: %zu passi, %.1f it/s, %.1f s + validazione %.1f s | ESR Full=%s Lite=%s%s\n", epoch, epochs,
-                batches.size(), batches.size() / training, training, std::chrono::duration<double>(end - middle).count(),
-                text(1, esrFull).c_str(), text(0, esrLite).c_str(), improved ? " (migliore)" : "");
-            PrintProfile(training, batches.size());
-            std::fflush(stdout);
+            if (!screen)
+            {
+                std::printf("Epoca %zu/%zu: %zu passi, %.1f it/s, %.1f s + validazione %.1f s | ESR Full=%s Lite=%s%s\n", epoch, epochs,
+                    batches.size(), batches.size() / training, training, std::chrono::duration<double>(end - middle).count(),
+                    text(1, esrFull).c_str(), text(0, esrLite).c_str(), improved ? " (migliore)" : "");
+                PrintProfile(training, batches.size());
+                std::fflush(stdout);
+            }
+            else
+                conditioner = optimizer = 0, lite ? (void)(lite->times = {}) : void(), full ? (void)(full->times = {}) : void();
             control.Epoch(epoch, job.active[1] ? pnam::Json(esrFull) : pnam::Json(), job.active[0] ? pnam::Json(esrLite) : pnam::Json(),
                 best[primary].esr);
             const double seconds = std::chrono::duration<double>(end - begin).count();
+            view.epoch = epoch;
+            view.step = 0;
+            view.speed = batches.size() / training;
+            view.eta = (double)(epochs - epoch) * seconds;
+            if (job.active[1])
+                screen.full.history.push_back(esrFull);
+            if (job.active[0])
+                screen.lite.history.push_back(esrLite);
+            screen.full.best = best[1].esr, screen.full.bestEpoch = (size_t)best[1].epoch;
+            screen.lite.best = best[0].esr, screen.lite.bestEpoch = (size_t)best[0].epoch;
+            screen.Snapshot();
+            screen.Draw(view);
             control.Write({ { "batches_completed", batches.size() }, { "batch_fraction", 1 },
                 { "iterations_per_second", batches.size() / training }, { "eta", (double)(epochs - epoch) * seconds },
                 { "export", best[primary].epoch ? pnam::Json(pnam::Utf8(pnamPath)) : pnam::Json() } });
         }
         control.Write({ { "status", "completed" }, { "eta", 0 } });
+        if (screen)
+            std::printf("Finito. Il migliore e' in %s\n", pnam::Utf8(pnamPath).c_str());
     }
 
     // Microsecondi per passo, dall'inizio dell'ultima epoca
@@ -586,16 +739,139 @@ void Report(const pnam::Job& job, Trainer& trainer, const pnam::fs::path& path)
 }
 }
 
+// Segue dai file del job un addestramento che gira in un altro processo (anche lanciato dallo studio). Non usa la
+// scheda e non scrive niente: si apre e si chiude quando si vuole
+void Watch(const pnam::fs::path& dir)
+{
+    pnam::Job job = pnam::LoadJob(dir, {});
+    pnam::Screen screen;
+    pnam::Require((bool)screen, "--guarda: serve un terminale");
+    if (!job.isStatic)
+        Picture(screen, job);
+    screen.full.active = job.active[1];
+    screen.lite.active = job.active[0];
+    Describe(screen, job, dir, "?");
+
+    const pnam::fs::path progressPath = dir / "progress.json", checkpoint = dir / "pnam-resume.bin";
+    pnam::Screen::State view;
+    view.watching = true;
+    pnam::fs::file_time_type loaded{};
+    bool first = true;
+    auto read = std::chrono::steady_clock::time_point();
+
+    for (;;)
+    {
+        if (screen.Key() == 'q')
+            return;
+        if (std::chrono::steady_clock::now() - read < std::chrono::milliseconds(500))
+        {
+            screen.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+        read = std::chrono::steady_clock::now();
+        std::error_code error;
+
+        // i pesi dell'ultima epoca finita (se il file è a metà si riprova al giro dopo)
+        const auto written = pnam::fs::last_write_time(checkpoint, error);
+        if (!error && written != loaded)
+        {
+            try
+            {
+                pnam::Reader in;
+                std::ifstream file(checkpoint, std::ios::binary);
+                in.bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+                uint64_t magic = 0, ignored = 0;
+                in.Value(magic);
+                pnam::Require(magic == 0x31304d414e50, "checkpoint di un altro formato");
+                for (int i = 0; i < 3; i++)
+                    in.Value(ignored);
+                for (size_t side = 0; side < 2; side++)
+                {
+                    for (Vector& p : job.branches[side].params)
+                        in.Floats(p, p.size());
+                    pnam::Best best;
+                    in.Value(best.esr);
+                    in.Value(best.epoch);
+                    in.Value(best.level);
+                    in.Floats(best.chunk);
+                }
+                loaded = written;
+                if (!job.isStatic)
+                    screen.Snapshot();
+            }
+            catch (const std::exception&)
+            {
+            }
+        }
+
+        std::ifstream file(progressPath, std::ios::binary);
+        const pnam::Json p = file ? pnam::Json::parse(file, nullptr, false) : pnam::Json();
+        if (!p.is_object())
+        {
+            view.note = "in attesa che Bolt parta";
+            view.paused = true;
+        }
+        else
+        {
+            screen.info[0] = "scheda: " + p.value("device_name", "?") + "   (in osservazione)";
+            auto number = [&](const char* key) { return p.contains(key) && p[key].is_number() ? p[key].get<double>() : 0.0; };
+            const std::string status = p.value("status", "");
+            view.epochs = (size_t)number("epochs");
+            view.epoch = (size_t)number("completed_epoch");
+            view.steps = (size_t)number("train_batches");
+            view.step = status == "running" && number("batch_fraction") < 1 ? (size_t)number("batches_completed") : 0;
+            view.speed = number("iterations_per_second");
+            view.eta = status == "running" && p.contains("eta") && p["eta"].is_number() ? p["eta"].get<double>() : -1;
+
+            const auto touched = pnam::fs::last_write_time(progressPath, error);
+            const auto quiet = error ? 0 : std::chrono::duration_cast<std::chrono::seconds>(pnam::fs::file_time_type::clock::now()
+                - touched).count();
+            view.note = status == "completed" ? "FINITO" : status == "paused" ? "IN PAUSA (da riprendere rilanciandolo)"
+                : status == "stopped" ? "FERMATO" : quiet > 30 ? "non scrive da " + std::to_string(quiet) + " s: Bolt è chiuso?" : "";
+            view.paused = !view.note.empty();
+
+            for (pnam::Screen::Width* width : { &screen.full, &screen.lite })
+            {
+                const char* key = width == &screen.full ? "full" : "lite";
+                width->history.clear();
+                width->best = 0;
+                width->bestEpoch = 0;
+                for (const pnam::Json& record : p.value("esr_history", pnam::Json::array()))
+                {
+                    if (!width->active || !record.contains(key) || !record[key].is_number())
+                        continue;
+                    const double esr = record[key];
+                    width->history.push_back(esr);
+                    if (!width->bestEpoch || esr < width->best)
+                        width->best = esr, width->bestEpoch = record.value("epoch", (size_t)0);
+                }
+            }
+        }
+        if (first || view.paused)
+            screen.Draw(view), first = false;
+        else
+            screen.Update(view);
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::fprintf(stderr, "uso: pnam_train JOB [--dati DIR] [--epochs N] [--check DIR] [--misura FILE] [--ordine FILE]\n");
+        std::fprintf(stderr, "uso: pnam_train --guarda JOB (segue un addestramento in corso)\n     pnam_train JOB [--dati DIR] [--epochs N] [--check DIR] [--misura FILE] [--ordine FILE]\n");
         return 2;
     }
 
     try
     {
+        if (std::string(argv[1]) == "--guarda")
+        {
+            pnam::Require(argc > 2, "--guarda: manca la cartella del job");
+            const pnam::fs::path dir = argv[2];
+            Watch(pnam::fs::exists(dir / "job" / "spec.json") ? dir / "job" : dir);
+            return 0;
+        }
         pnam::fs::path dataDir, checkDir, measure, orderPath;
         size_t epochs = 0;
         for (int i = 2; i + 1 < argc; i += 2)
