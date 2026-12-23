@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 50e0401..cea5559 100644
+index 50e0401..4709de4 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -92,7 +92,7 @@ if (GPUGRAD_BUILD)
@@ -11,1465 +11,173 @@ index 50e0401..cea5559 100644
  
  	file(MAKE_DIRECTORY ${GPUGRAD_SPIRV_DIR})
  
+@@ -111,6 +111,20 @@ if (GPUGRAD_BUILD)
+ 		list(APPEND GPUGRAD_SPIRV ${output})
+ 	endforeach()
+ 
++	# 16-bit builds of the kernels that read or write activations and layer gradients (GpuTrainingContext::SetHalfMemory())
++	foreach(shader IN ITEMS activation conv_forward conv_input_grad conv_weight_grad elementwise)
++		set(source ${GPUGRAD_SHADER_DIR}/${shader}.comp)
++		set(output ${GPUGRAD_SPIRV_DIR}/${shader}_h16.spv.inc)
++
++		add_custom_command(
++			OUTPUT ${output}
++			COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 -O -mfmt=num -DHALF -I ${GPUGRAD_SHADER_DIR} -o ${output} ${source}
++			DEPENDS ${source} ${GPUGRAD_SHADER_DIR}/common.glsl ${GPUGRAD_SHADER_DIR}/weights.glsl
++			COMMENT "Compiling ${shader}.comp (16-bit)")
++
++		list(APPEND GPUGRAD_SPIRV ${output})
++	endforeach()
++
+ 	add_custom_target(gpugrad-shaders DEPENDS ${GPUGRAD_SPIRV})
+ 
+ 	set(GPUGRAD_SOURCES
+diff --git a/cpugrad/GraphPlan.h b/cpugrad/GraphPlan.h
+index ae4a1e7..bc46579 100644
+--- a/cpugrad/GraphPlan.h
++++ b/cpugrad/GraphPlan.h
+@@ -321,6 +321,7 @@ namespace cpugrad
+ 
+ 				outputNode->Gradient = NewStorage(outputNode);
+ 				outputNode->Gradient->External = true;
++				outputNode->Gradient->IsGradient = true;
+ 				outputNode->HasGradient = true;
+ 
+ 				for (auto op = executed.rbegin(); op != executed.rend(); ++op)
+@@ -361,6 +362,7 @@ namespace cpugrad
+ 				else
+ 				{
+ 					node->Gradient = NewStorage(node);
++					node->Gradient->IsGradient = true;
+ 				}
+ 			}
+ 
+@@ -464,7 +466,9 @@ namespace cpugrad
+ 
+ 			Ref NewTemporary(const Node* node, size_t numCols)
+ 			{
+-				return { NewStorage(node->NumChannels * numCols), node, 0, numCols };
++				Ref temporary{ NewStorage(node->NumChannels * numCols), node, 0, numCols };
++				temporary.Storage->IsGradient = true;	// only gradients have temporaries
++				return temporary;
+ 			}
+ 
+ 			// Whether the output's gradient isn't needed any more after this, so the input's can replace it. (If it's a sum's,
+@@ -590,6 +594,16 @@ namespace cpugrad
+ 				}
+ 
+ 				numReused = buffers.size();
++
++				// A backend with other number formats (GPU): a value and a gradient may share a buffer, each in its own
++				for (auto& storage : storages)
++				{
++					if constexpr (requires(Memory& memory) { Traits::SetFormat(memory, true); })
++					{
++						if (!storage->External && (storage->FirstStep != SIZE_MAX))
++							Traits::SetFormat(storage->Memory, storage->IsGradient);
++					}
++				}
+ 			}
+ 
+ 			const size_t numInputCols;
+diff --git a/cpugrad/GraphStep.h b/cpugrad/GraphStep.h
+index abf943c..d9de483 100644
+--- a/cpugrad/GraphStep.h
++++ b/cpugrad/GraphStep.h
+@@ -30,6 +30,7 @@ namespace cpugrad
+ 		size_t Size = 0;				// in numbers (on the GPU, per window)
+ 		typename GraphTraits<Backend>::Memory Memory{};	// set by the plan
+ 		bool External = false;			// the caller's: the model's input, output and output gradient
++		bool IsGradient = false;
+ 
+ 		// The steps that use it
+ 		size_t FirstStep = SIZE_MAX;
+diff --git a/gpugrad/GpuActivation.h b/gpugrad/GpuActivation.h
+index d34d1f3..e72afce 100644
+--- a/gpugrad/GpuActivation.h
++++ b/gpugrad/GpuActivation.h
+@@ -83,7 +83,14 @@ namespace gpugrad
+ 
+ 			GpuTrainingContext* context = c.GetContext();
+ 
+-			context->DispatchWrites({ context->RangeOf(c), context->RangeOf(tailTo) }, "activation", { Channels, (uint32_t)type, (uint32_t)mode, addTail, vec }, push, NumGroups(c.GetNumCols()),
++			const uint32_t formats = PackFormats({ a.GetFormat(), b.GetFormat(), c.GetFormat(), tailTo.GetFormat() });
++
++			std::vector<uint32_t> specialization = { Channels, (uint32_t)type, (uint32_t)mode, addTail, vec };
++
++			if (formats != 0)
++				specialization.push_back(formats);
++
++			context->DispatchWrites({ context->RangeOf(c), context->RangeOf(tailTo) }, formats ? "activation_h16" : "activation", specialization, push, NumGroups(c.GetNumCols()),
+ 				(uint32_t)context->GetNumWindows());
+ 		}
+ 
 diff --git a/gpugrad/GpuContext.h b/gpugrad/GpuContext.h
-index e3cfa64..2967c52 100644
+index e3cfa64..98f52a2 100644
 --- a/gpugrad/GpuContext.h
 +++ b/gpugrad/GpuContext.h
-@@ -1,884 +1,921 @@
--// SPDX-FileCopyrightText: 2026 Mike Oliphant <oliphant@nostatic.org>
--// SPDX-License-Identifier: MIT
--
--#pragma once
--
--// The GPU counterpart of cpugrad's training context: device memory for parameters and activations, and the command
--// buffer that modules record their kernels into.
--
--#include <algorithm>
--#include <cstring>
--#include <initializer_list>
--#include <span>
--#include <stdexcept>
--#include <map>
--#include <memory>
--#include <string>
--#include <vector>
--
--#include "GpuArena.h"
--#include "GpuDevice.h"
--#include "GpuPipelines.h"
--#include "GpuSpan.h"
--
--namespace gpugrad
--{
--	constexpr uint32_t GroupSize = 64;	// threads per workgroup: GROUP_SIZE in shaders/common.glsl
--
--	inline uint32_t NumGroups(size_t numThreads)
--	{
--		return (uint32_t)((numThreads + GroupSize - 1) / GroupSize);
--	}
--
--	// Weights or gradients of a module: a range of the context's parameter memory. host is the CPU copy (valid after
--	// GpuTrainingContext::DownloadParameters(); changes are uploaded at the next Begin()).
--	struct GpuParameters
--	{
--		uint32_t offset = 0;
--		float* host = nullptr;
--		size_t count = 0;
--
--		// count parameters from start
--		GpuParameters Part(size_t start, size_t partCount) const
--		{
--			return { offset + (uint32_t)start, host + start, partCount };
--		}
--	};
--
--	struct GradientBlock
--	{
--		GpuParameters weights;
--		GpuParameters dWeights;
--		float learningRateScale = 1.0f;
--	};
--
--	class GpuTrainingContext
--	{
--	public:
--		// All memory is in one storage buffer: parameters first (numParameters floats at most, in all), then the arena.
--		// Offsets are in floats. Parameter blocks start on 4 floats (for kernels that read them as vec4s) or, if it's more,
--		// where the device can bind a uniform buffer, and the arena on 16.
--		GpuTrainingContext(GpuDevice& device, size_t numWindows, size_t numParameters, size_t arenaCapacity) :
--			device(device),
--			numWindows(numWindows),
--			parameterAlignment(std::max<size_t>(4, device.GetUniformOffsetAlignment() / sizeof(float))),
--			parameterCapacity(ParameterCapacity(numParameters, parameterAlignment)),
--			arena(this, (uint32_t)parameterCapacity, arenaCapacity, numWindows)
--		{
--			const VkDeviceSize bytes = (parameterCapacity + arenaCapacity) * sizeof(float);
--
--			CheckBufferSize(bytes, "training");
--
--			memory = device.CreateBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
--				VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
--
--			// Cached: uncached (write-combined) memory reads back very slowly. A device without a cached coherent type
--			// (perhaps MoltenVK) gets plain coherent memory.
--			VkMemoryPropertyFlags stagingProperties = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
--
--			if (!device.HasMemoryType(stagingProperties))
--				stagingProperties &= ~VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
--
--			staging = device.CreateBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, stagingProperties);
--
--			pipelines = std::make_unique<GpuPipelines>(device, memory, MaxPushConstants * (uint32_t)sizeof(uint32_t));
--
--			// Timestamps are only for timing and profiling: without them, GPU times are 0
--			if (device.HasTimestamps())
--			{
--				VkQueryPoolCreateInfo queryInfo{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
--				queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
--				queryInfo.queryCount = 2 + MaxProfiledDispatches;
--
--				GPU_CHECK(vkCreateQueryPool(device.GetDevice(), &queryInfo, nullptr, &queryPool));
--			}
--
--			commandBuffer = device.AllocateCommandBuffer();
--		}
--
--		~GpuTrainingContext()
--		{
--			VkDevice vkDevice = device.GetDevice();
--
--			vkDeviceWaitIdle(vkDevice);
--
--			pipelines.reset();
--
--			device.FreeCommandBuffer(commandBuffer);
--
--			if (queryPool != VK_NULL_HANDLE)
--				vkDestroyQueryPool(vkDevice, queryPool, nullptr);
--
--			device.DestroyBuffer(staging);
--			device.DestroyBuffer(memory);
--
--			if (data.buffer != VK_NULL_HANDLE)
--				device.DestroyBuffer(data);
--
--			if (upload.buffer != VK_NULL_HANDLE)
--				device.DestroyBuffer(upload);
--		}
--
--		GpuTrainingContext(const GpuTrainingContext&) = delete;
--		GpuTrainingContext& operator=(const GpuTrainingContext&) = delete;
--
--		const GpuDevice& GetDevice() const
--		{
--			return device;
--		}
--
--		size_t GetNumWindows() const
--		{
--			return numWindows;
--		}
--
--		// The arena words a span covers, in every window
--		template <int Channels>
--		GpuRange RangeOf(const GpuSpan<Channels>& span) const
--		{
--			if (span.GetNumCols() == 0)
--				return {};
--
--			return { span.GetOffset(), span.GetOffset() + (uint32_t)((numWindows - 1) * span.GetWindowStride() + span.GetNumCols() * Channels) };
--		}
--
--		// A barrier after every kernel, as before weight-gradient kernels skipped theirs: for checking whether a wrong
--		// result comes from a missing barrier
--		void SetFullBarriers(bool full)
--		{
--			fullBarriers = full;
--		}
--
--		// Whether the convolution kernels read their weights from uniform buffers rather than the storage buffer, where
--		// they fit. The results are the same but for rounding; which is faster depends on the GPU. Not while recording.
--		void SetUniformWeights(bool uniform)
--		{
--			uniformWeights = uniform;
--
--			// What was recorded reads them the other way
--			recording = Recording::None;
--		}
--
--		GpuArena& GetBufferArena()
--		{
--			return arena;
--		}
--
--		// Parameters
--
--		GpuParameters AllocateParameters(size_t count)
--		{
--			parameterSize = (parameterSize + parameterAlignment - 1) & ~(parameterAlignment - 1);
--
--			if ((parameterSize + count) > parameterCapacity)
--				throw std::runtime_error("GPU parameter memory is full");
--
--			GpuParameters result;
--			result.offset = (uint32_t)parameterSize;
--			result.host = HostMemory() + parameterSize;
--			result.count = count;
--
--			std::fill_n(result.host, count, 0.0f);
--
--			parameterSize += count;
--			parametersChanged = true;
--
--			return result;
--		}
--
--		void AddWeightGradient(const GpuParameters& weights, const GpuParameters& dWeights, float learningRateScale = 1.0f)
--		{
--			gradientBlocks.push_back({ weights, dWeights, learningRateScale });
--		}
--
--		const std::vector<GradientBlock>& GetGradientBlocks() const
--		{
--			return gradientBlocks;
--		}
--
--		// Weight gradients are summed in two stages: a module's kernel writes numPartials partial sums of its count
--		// gradients ([partial][gradient], at the returned offset), and Submit() adds every module's partials to their
--		// gradients with one kernel. The memory persists from step to step, one area per gradient range.
--		uint32_t AddGradientPartials(const GpuParameters& grads, size_t numPartials)
--		{
--			for (const GradientReduce& pending : pendingReduces)
--			{
--				if (pending.grads == grads.offset)
--					throw std::runtime_error("A GPU module's weight gradient was recorded twice in one submit");
--			}
--
--			const size_t numFloats = numPartials * grads.count;
--
--			PartialsArea& area = partialsAreas[grads.offset];
--
--			if (numFloats > area.capacity)
--			{
--				area.offset = arena.Allocate(numFloats);
--				area.capacity = numFloats;
--			}
--
--			pendingReduces.push_back({ area.offset, (uint32_t)numPartials, (uint32_t)grads.count, grads.offset });
--
--			return area.offset;
--		}
--
--		// Call after changing parameters through their host pointers
--		void ParametersChanged()
--		{
--			parametersChanged = true;
--		}
--
--		void ZeroGradients()
--		{
--			for (const GradientBlock& block : gradientBlocks)
--				std::fill_n(block.dWeights.host, block.dWeights.count, 0.0f);
--
--			parametersChanged = true;
--		}
--
--		void DownloadParameters()
--		{
--			CopyNow(memory, staging, { { 0, 0, parameterSize * sizeof(float) } });
--		}
--
--		// Read-only data for the kernels (the "data" buffer, binding 1), such as training data: numFloats floats,
--		// replacing any earlier. Its contents come from UploadData(). Throws if the device can't allocate it. A buffer
--		// that is already large enough is kept (so data replaced often, such as each mini-batch's, isn't reallocated
--		// each time).
--		void CreateData(size_t numFloats)
--		{
--			if ((data.buffer != VK_NULL_HANDLE) && (data.size >= numFloats * sizeof(float)))
--				return;
--
--			if (data.buffer != VK_NULL_HANDLE)
--			{
--				pipelines->SetDataBuffer(memory);
--
--				device.DestroyBuffer(data);
--			}
--
--			CheckBufferSize(numFloats * sizeof(float), "the training data");
--
--			data = device.CreateBuffer(numFloats * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
--				VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
--
--			pipelines->SetDataBuffer(data);
--
--			// Changing the descriptor set invalidates what was recorded
--			recording = Recording::None;
--		}
--
--		// count floats into the data buffer at offset (in floats)
--		void UploadData(size_t offset, const float* values, size_t count)
--		{
--			UploadData(offset, { std::span<const float>(values, count) });
--		}
--
--		// Parts one after another into the data buffer from offset (in floats), in one transfer. Goes through a
--		// host-visible buffer that is kept (and grown when needed) for the next upload.
--		void UploadData(size_t offset, std::initializer_list<std::span<const float>> parts)
--		{
--			VkDeviceSize bytes = 0;
--
--			for (const std::span<const float>& part : parts)
--				bytes += part.size_bytes();
--
--			if (bytes == 0)
--				return;
--
--			if (upload.size < bytes)
--			{
--				if (upload.buffer != VK_NULL_HANDLE)
--					device.DestroyBuffer(upload);
--
--				upload = device.CreateBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
--			}
--
--			VkDeviceSize position = 0;
--
--			for (const std::span<const float>& part : parts)
--			{
--				if (!part.empty())
--					std::memcpy((char*)upload.mapped + position, part.data(), part.size_bytes());
--
--				position += part.size_bytes();
--			}
--
--			CopyNow(upload, data, { { 0, offset * sizeof(float), bytes } });
--		}
--
--		void SetData(const float* values, size_t numFloats)
--		{
--			CreateData(numFloats);
--
--			UploadData(0, values, numFloats);
--		}
--
--		// numWords words to the arena at offset, now (for constants such as tables; between submits)
--		void UploadNow(uint32_t offset, const void* words, size_t numWords)
--		{
--			std::memcpy(HostMemory() + offset, words, numWords * sizeof(uint32_t));
--
--			CopyNow(staging, memory, { { offset * sizeof(float), offset * sizeof(float), numWords * sizeof(uint32_t) } });
--		}
--
--		// Data, window by window: data holds numWindows windows of span.GetNumCols() columns
--
--		template <int Channels>
--		void Upload(const GpuSpan<Channels>& span, const float* data)
--		{
--			const size_t windowFloats = span.GetNumCols() * Channels;
--
--			std::vector<VkBufferCopy> regions;
--
--			for (size_t window = 0; window < numWindows; window++)
--			{
--				const size_t offset = span.GetOffset() + window * span.GetWindowStride();
--
--				std::copy_n(data + window * windowFloats, windowFloats, HostMemory() + offset);
--
--				regions.push_back({ offset * sizeof(float), offset * sizeof(float), windowFloats * sizeof(float) });
--			}
--
--			CopyNow(staging, memory, regions);
--		}
--
--		template <int Channels>
--		void Download(const GpuSpan<Channels>& span, float* data)
--		{
--			const size_t windowFloats = span.GetNumCols() * Channels;
--
--			std::vector<VkBufferCopy> regions;
--
--			for (size_t window = 0; window < numWindows; window++)
--			{
--				const size_t offset = span.GetOffset() + window * span.GetWindowStride();
--
--				regions.push_back({ offset * sizeof(float), offset * sizeof(float), windowFloats * sizeof(float) });
--			}
--
--			CopyNow(memory, staging, regions);
--
--			for (size_t window = 0; window < numWindows; window++)
--				std::copy_n(HostMemory() + span.GetOffset() + window * span.GetWindowStride(), windowFloats, data + window * windowFloats);
--		}
--
--		// Recording: modules call Dispatch() between Begin() and Submit(). What was recorded can be run again with
--		// Resubmit() (see CanResubmit()), skipping the recording.
--
--		void Begin()
--		{
--			GPU_CHECK(vkResetCommandBuffer(commandBuffer, 0));
--
--			VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
--
--			GPU_CHECK(vkBeginCommandBuffer(commandBuffer, &beginInfo));
--
--			recording = parametersChanged ? Recording::WithParameterUpload : Recording::Started;
--
--			deferredReads.clear();
--			barrierPending = false;
--
--			if (parametersChanged)
--			{
--				VkBufferCopy region{ 0, 0, parameterSize * sizeof(float) };
--
--				vkCmdCopyBuffer(commandBuffer, staging.buffer, memory.buffer, 1, &region);
--
--				Barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
--
--				parametersChanged = false;
--			}
--
--			if (queryPool != VK_NULL_HANDLE)
--			{
--				vkCmdResetQueryPool(commandBuffer, queryPool, 0, 2 + MaxProfiledDispatches);
--				vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool, 0);
--			}
--
--			profiledDispatches.clear();
--
--			numDispatches = 0;
--
--			pendingReduces.clear();
--
--			VkDescriptorSet descriptorSet = pipelines->GetDescriptorSet();
--
--			vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines->GetLayout(), 0, 1, &descriptorSet, 0, nullptr);
--
--			// The convolution kernels need something bound even when they don't read it
--			BindUniforms(0, 0);
--		}
--
--		// Records one kernel, then a barrier so the next kernel sees its results. The push constants are the kernel's
--		// Push block (at most MaxPushConstants uints); the specialization constants have ids 0, 1, 2, ... What the
--		// kernel writes isn't declared, so it also waits for any weight-gradient kernels before it.
--		template <typename PushT>
--		void Dispatch(const std::string& shader, const std::vector<uint32_t>& specialization, const PushT& push, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ = 1)
--		{
--			FlushDeferredBarrier();
--
--			RecordDispatch(shader, specialization, push, groupsX, groupsY, groupsZ);
--
--			EndDispatch(shader, true);
--		}
--
--		// Dispatch(), for a kernel that writes only the given ranges: it only waits for the weight-gradient kernels before
--		// it (see DispatchWeightGradient()) if it writes what they read
--		template <typename PushT>
--		void DispatchWrites(std::initializer_list<GpuRange> writes, const std::string& shader, const std::vector<uint32_t>& specialization, const PushT& push,
--			uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ = 1)
--		{
--			for (const GpuRange& write : writes)
--			{
--				if (std::any_of(deferredReads.begin(), deferredReads.end(), [&](const GpuRange& read) { return read.Overlaps(write); }))
--				{
--					FlushDeferredBarrier();
--
--					break;
--				}
--			}
--
--			RecordDispatch(shader, specialization, push, groupsX, groupsY, groupsZ);
--
--			EndDispatch(shader, true);
--		}
--
--		// Records a weight-gradient kernel without the barrier after it, so the kernels after it can run alongside it
--		// (3-8% faster steps). It reads the given ranges, and writes only its gradient partials (AddGradientPartials()),
--		// which only the gradient reduce reads. The barrier comes before the next kernel that writes what it reads (as
--		// DispatchWrites() declares), any Dispatch() kernel, the reduce, and transfers.
--		template <typename PushT>
--		void DispatchWeightGradient(std::initializer_list<GpuRange> reads, const std::string& shader, const std::vector<uint32_t>& specialization, const PushT& push,
--			uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ = 1)
--		{
--			RecordDispatch(shader, specialization, push, groupsX, groupsY, groupsZ);
--
--			if (fullBarriers)
--			{
--				EndDispatch(shader, true);
--
--				return;
--			}
--
--			deferredReads.insert(deferredReads.end(), reads.begin(), reads.end());
--			barrierPending = true;
--
--			EndDispatch(shader, false);
--		}
--
--		// Records copying numWords words to the arena at offset (through the host copy), for the kernels after it
--		void RecordUpload(uint32_t offset, const void* words, size_t numWords)
--		{
--			FlushDeferredBarrier();
--
--			SetHostWords(offset, words, numWords);
--
--			VkBufferCopy region{ offset * sizeof(float), offset * sizeof(float), numWords * sizeof(uint32_t) };
--
--			vkCmdCopyBuffer(commandBuffer, staging.buffer, memory.buffer, 1, &region);
--
--			Barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
--		}
--
--		// Records adding up the pending weight gradients and copying the parameters to their host copy: like
--		// DownloadParameters() after Submit(), without a submit of its own
--		void RecordDownloadParameters()
--		{
--			if (!pendingReduces.empty())
--				RecordGradientReduce();
--
--			FlushDeferredBarrier();
--
--			VkBufferCopy region{ 0, 0, parameterSize * sizeof(float) };
--
--			vkCmdCopyBuffer(commandBuffer, memory.buffer, staging.buffer, 1, &region);
--
--			VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
--			barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
--			barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
--
--			vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
--		}
--
--		// For the next kernel: binds its weights, and its mix-in's, as uniform buffers (shaders/weights.glsl). Returns
--		// false if it should read them from the storage buffer instead: SetUniformWeights() is off, or they don't fit.
--		bool BindUniformWeights(uint32_t weights, size_t numWeights, uint32_t mixWeights = 0, size_t numMixWeights = 0)
--		{
--			if (!uniformWeights || (numWeights > MaxUniformWeights) || (numMixWeights > MaxUniformWeights))
--				return false;
--
--			if (((weights % parameterAlignment) != 0) || ((mixWeights % parameterAlignment) != 0))
--				return false;
--
--			BindUniforms(weights, mixWeights);
--
--			return true;
--		}
--
--		// Runs what was recorded and waits. Returns the GPU time in microseconds (0 without timestamps).
--		double Submit()
--		{
--			if (!pendingReduces.empty())
--				RecordGradientReduce();
--
--			if (queryPool != VK_NULL_HANDLE)
--				vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool, 1);
--
--			GPU_CHECK(vkEndCommandBuffer(commandBuffer));
--
--			// Only a recording that uploads the parameters can run again after they change
--			recording = (recording == Recording::WithParameterUpload) ? Recording::ReusableWithParameterUpload : Recording::Reusable;
--
--			device.SubmitAndWait(commandBuffer);
--
--			return ReadTimestamps();
--		}
--
--		// Whether Resubmit() can run the last Begin()...Submit() recording again: nothing has invalidated it (such as
--		// CreateData() reallocating), and it uploads the parameters if they have changed since. The caller keeps track of
--		// whether the same commands are what it wants (the same kernels, push constants and grids).
--		bool CanResubmit() const
--		{
--			if (recording == Recording::ReusableWithParameterUpload)
--				return true;
--
--			return (recording == Recording::Reusable) && !parametersChanged;
--		}
--
--		// Runs the last recording again and waits (see CanResubmit()): its uploads copy what is in the host copy now
--		// (see SetHostWords()). Returns the GPU time in microseconds, as Submit() does.
--		double Resubmit()
--		{
--			if (!CanResubmit())
--				throw std::logic_error("GPU commands resubmitted without a reusable recording");
--
--			parametersChanged = false;
--
--			device.SubmitAndWait(commandBuffer);
--
--			return ReadTimestamps();
--		}
--
--		// Sets numWords words of the arena's host copy at offset: for a recorded upload (RecordUpload()) to copy when
--		// it runs again
--		void SetHostWords(uint32_t offset, const void* words, size_t numWords)
--		{
--			std::memcpy(HostMemory() + offset, words, numWords * sizeof(uint32_t));
--		}
--
--
--		// Profiling: a timestamp after every kernel (each kernel's time includes its barrier), totalled by shader name, or
--		// (in detail) by shader, specialization constants and workgroup grid, which tell the model's layers apart
--		struct KernelTime
--		{
--			double microseconds = 0;
--			size_t count = 0;
--		};
--
--		// Needs timestamps: without them, there's no profiling
--		void SetProfiling(bool enable, bool detail = false)
--		{
--			profiling = enable && (queryPool != VK_NULL_HANDLE);
--			profileDetail = detail;
--		}
--
--		const std::map<std::string, KernelTime>& GetKernelTimes() const
--		{
--			return kernelTimes;
--		}
--
--		// The kernels recorded since the last Begin()
--		size_t GetNumDispatches() const
--		{
--			return numDispatches;
--		}
--
--		void ResetKernelTimes()
--		{
--			kernelTimes.clear();
--		}
--
--		static constexpr uint32_t MaxPushConstants = 16;
--
--		// With the whole submit's two timestamps, 4096 queries: the most Metal allows in a pool
--		static constexpr uint32_t MaxProfiledDispatches = 4094;
--
--	private:
--		// Room for numParameters floats in blocks that each start on a multiple of alignment: no block is empty, so each
--		// takes at most alignment floats per parameter. Rounded up to 16, where the arena starts.
--		static size_t ParameterCapacity(size_t numParameters, size_t alignment)
--		{
--			return ((alignment * numParameters) + 15) & ~(size_t)15;
--		}
--
--		// Offsets in floats, multiples of parameterAlignment
--		void BindUniforms(uint32_t weights, uint32_t mixWeights)
--		{
--			const uint32_t offsets[GpuPipelines::NumUniforms] = { weights * (uint32_t)sizeof(float), mixWeights * (uint32_t)sizeof(float) };
--
--			VkDescriptorSet descriptorSet = pipelines->GetUniformDescriptorSet();
--
--			vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines->GetLayout(), 1, 1, &descriptorSet, GpuPipelines::NumUniforms, offsets);
--		}
--
--		// After a submit: totals each profiled kernel's time. Returns the GPU time in microseconds (0 without timestamps).
--		double ReadTimestamps()
--		{
--			if (queryPool == VK_NULL_HANDLE)
--				return 0;
--
--			const uint32_t numQueries = 2 + (uint32_t)profiledDispatches.size();
--
--			std::vector<uint64_t> stamps(numQueries);
--
--			GPU_CHECK(vkGetQueryPoolResults(device.GetDevice(), queryPool, 0, numQueries, numQueries * sizeof(uint64_t), stamps.data(), sizeof(uint64_t),
--				VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
--
--			// Profiled kernels: the time from the previous timestamp
--			uint64_t previous = stamps[0];
--
--			for (size_t i = 0; i < profiledDispatches.size(); i++)
--			{
--				KernelTime& time = kernelTimes[profiledDispatches[i]];
--
--				time.microseconds += ToMicroseconds(stamps[2 + i] - previous);
--				time.count++;
--
--				previous = stamps[2 + i];
--			}
--
--			return ToMicroseconds(stamps[1] - stamps[0]);
--		}
--
--		// Throws if a buffer is larger than the device can allocate
--		void CheckBufferSize(VkDeviceSize bytes, const char* what) const
--		{
--			if (bytes > device.GetMaxBufferBytes())
--			{
--				throw std::runtime_error(std::string("the GPU's buffers are limited to ") + std::to_string(device.GetMaxBufferBytes() >> 20) + " MB, and " + what + " needs " +
--					std::to_string(bytes >> 20) + " MB");
--			}
--		}
--
--		double ToMicroseconds(uint64_t ticks) const
--		{
--			return (double)ticks * device.GetTimestampPeriodNs() / 1000.0;
--		}
--
--		float* HostMemory()
--		{
--			return static_cast<float*>(staging.mapped);
--		}
--
--		template <typename PushT>
--		void RecordDispatch(const std::string& shader, const std::vector<uint32_t>& specialization, const PushT& push, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ)
--		{
--			static_assert(sizeof(PushT) <= MaxPushConstants * sizeof(uint32_t));
--
--			vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines->Get(shader, specialization));
--			vkCmdPushConstants(commandBuffer, pipelines->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushT), &push);
--			vkCmdDispatch(commandBuffer, groupsX, groupsY, groupsZ);
--
--			numDispatches++;
--
--			if (profiling && profileDetail)
--			{
--				dispatchLabel = shader + " [";
--
--				for (size_t i = 0; i < specialization.size(); i++)
--					dispatchLabel += (i ? "," : "") + std::to_string(specialization[i]);
--
--				dispatchLabel += "] " + std::to_string(groupsX) + "x" + std::to_string(groupsY) + "x" + std::to_string(groupsZ);
--			}
--		}
--
--		// After a kernel: the barrier (which also covers any weight-gradient kernels before it), and its profiling timestamp
--		void EndDispatch(const std::string& shader, bool barrier)
--		{
--			if (barrier)
--			{
--				Barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
--
--				deferredReads.clear();
--				barrierPending = false;
--			}
--
--			if (profiling && (profiledDispatches.size() < MaxProfiledDispatches))
--			{
--				vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queryPool, 2 + (uint32_t)profiledDispatches.size());
--
--				profiledDispatches.push_back(profileDetail ? dispatchLabel : shader);
--			}
--		}
--
--		// The barrier the weight-gradient kernels since the last one skipped, if any: for the kernels and transfers after it
--		void FlushDeferredBarrier()
--		{
--			if (!barrierPending)
--				return;
--
--			VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
--			barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
--			barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
--
--			vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier,
--				0, nullptr, 0, nullptr);
--
--			deferredReads.clear();
--			barrierPending = false;
--		}
--
--		// For the kernels and transfers after it
--		void Barrier(VkPipelineStageFlags sourceStage, VkAccessFlags sourceAccess)
--		{
--			VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
--			barrier.srcAccessMask = sourceAccess;
--			barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
--
--			// Uniform buffers hold only weights, which only transfers write
--			if (sourceStage == VK_PIPELINE_STAGE_TRANSFER_BIT)
--				barrier.dstAccessMask |= VK_ACCESS_UNIFORM_READ_BIT;
--
--			vkCmdPipelineBarrier(commandBuffer, sourceStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier,
--				0, nullptr, 0, nullptr);
--		}
--
--		// One reduce_partials kernel for every pending gradient. Its table, in the arena, gives each workgroup's job and
--		// first gradient, then each job's partials, numPartials, count and gradients. The table stays the same from step
--		// to step, so it is only copied to the GPU when it changes.
--		void RecordGradientReduce()
--		{
--			// The partials must be complete, and the weight-gradient kernels done reading, before the table upload
--			FlushDeferredBarrier();
--
--			std::vector<uint32_t> groups;
--
--			for (size_t job = 0; job < pendingReduces.size(); job++)
--			{
--				for (uint32_t first = 0; first < pendingReduces[job].count; first += GroupSize)
--				{
--					groups.push_back((uint32_t)job);
--					groups.push_back(first);
--				}
--			}
--
--			std::vector<uint32_t> table = groups;
--
--			for (const GradientReduce& job : pendingReduces)
--				table.insert(table.end(), { job.partials, job.numPartials, job.count, job.grads });
--
--			if (table != reduceTable)
--			{
--				if (table.size() > reduceTableCapacity)
--				{
--					reduceTableOffset = arena.Allocate(table.size());
--					reduceTableCapacity = table.size();
--				}
--
--				std::memcpy(HostMemory() + reduceTableOffset, table.data(), table.size() * sizeof(uint32_t));
--
--				VkBufferCopy region{ reduceTableOffset * sizeof(float), reduceTableOffset * sizeof(float), table.size() * sizeof(uint32_t) };
--
--				vkCmdCopyBuffer(commandBuffer, staging.buffer, memory.buffer, 1, &region);
--
--				Barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
--
--				reduceTable = std::move(table);
--			}
--
--			const uint32_t numGroups = (uint32_t)(groups.size() / 2);
--
--			struct
--			{
--				uint32_t table, numGroups;
--			} push = { reduceTableOffset, numGroups };
--
--			Dispatch("reduce_partials", {}, push, numGroups, 1);
--
--			pendingReduces.clear();
--		}
--
--		void CopyNow(const DeviceBuffer& source, const DeviceBuffer& dest, const std::vector<VkBufferCopy>& regions)
--		{
--			VkCommandBuffer copyCommands = device.AllocateCommandBuffer();
--
--			VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
--			beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
--
--			GPU_CHECK(vkBeginCommandBuffer(copyCommands, &beginInfo));
--
--			vkCmdCopyBuffer(copyCommands, source.buffer, dest.buffer, (uint32_t)regions.size(), regions.data());
--
--			GPU_CHECK(vkEndCommandBuffer(copyCommands));
--
--			device.SubmitAndWait(copyCommands);
--
--			device.FreeCommandBuffer(copyCommands);
--		}
--
--		GpuDevice& device;
--		size_t numWindows;
--
--		size_t parameterAlignment;	// of each block, in floats (a power of 2)
--		size_t parameterCapacity;
--		size_t parameterSize = 0;
--		bool parametersChanged = false;
--
--		// What the command buffer holds
--		enum class Recording
--		{
--			None,
--			Started,						// being recorded (or submitted with Download() and friends' own buffers)
--			WithParameterUpload,			// being recorded, starting with the parameter upload
--			Reusable,						// recorded and submitted, without the parameter upload
--			ReusableWithParameterUpload		// recorded and submitted, with it
--		};
--
--		Recording recording = Recording::None;
--		std::vector<GradientBlock> gradientBlocks;
--
--		GpuArena arena;
--
--		DeviceBuffer memory;
--		DeviceBuffer staging;	// host copy of memory, for parameters and transfers
--		DeviceBuffer data;		// see SetData()
--		DeviceBuffer upload;	// host-visible, for UploadData()
--
--		std::unique_ptr<GpuPipelines> pipelines;
--
--		VkQueryPool queryPool = VK_NULL_HANDLE;
--		VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
--
--		bool profiling = false;
--		bool profileDetail = false;
--		std::string dispatchLabel;	// the last kernel's, with profileDetail
--		size_t numDispatches = 0;
--
--		// Weight-gradient kernels recorded since the last barrier (DispatchWeightGradient()): what they read, and whether
--		// there are any
--		std::vector<GpuRange> deferredReads;
--		bool barrierPending = false;
--		bool fullBarriers = false;
--		bool uniformWeights = false;
--
--		struct GradientReduce
--		{
--			uint32_t partials, numPartials, count, grads;
--		};
--
--		struct PartialsArea
--		{
--			uint32_t offset = 0;
--			size_t capacity = 0;
--		};
--
--		std::vector<GradientReduce> pendingReduces;
--		std::map<uint32_t, PartialsArea> partialsAreas;	// by gradient offset
--		std::vector<uint32_t> reduceTable;			// as last copied to the GPU
--		uint32_t reduceTableOffset = 0;
--		size_t reduceTableCapacity = 0;
--		std::vector<std::string> profiledDispatches;
--		std::map<std::string, KernelTime> kernelTimes;
--	};
--}
-+// SPDX-FileCopyrightText: 2026 Mike Oliphant <oliphant@nostatic.org>
-+// SPDX-License-Identifier: MIT
-+
-+#pragma once
-+
-+// The GPU counterpart of cpugrad's training context: device memory for parameters and activations, and the command
-+// buffer that modules record their kernels into.
-+
-+#include <algorithm>
-+#include <cstring>
-+#include <initializer_list>
-+#include <span>
-+#include <stdexcept>
-+#include <map>
-+#include <memory>
-+#include <string>
-+#include <vector>
-+
-+#include "GpuArena.h"
-+#include "GpuDevice.h"
-+#include "GpuPipelines.h"
-+#include "GpuSpan.h"
-+
-+namespace gpugrad
-+{
-+	constexpr uint32_t GroupSize = 64;	// threads per workgroup: GROUP_SIZE in shaders/common.glsl
-+
-+	inline uint32_t NumGroups(size_t numThreads)
-+	{
-+		return (uint32_t)((numThreads + GroupSize - 1) / GroupSize);
-+	}
-+
-+	// Weights or gradients of a module: a range of the context's parameter memory. host is the CPU copy (valid after
-+	// GpuTrainingContext::DownloadParameters(); changes are uploaded at the next Begin()).
-+	struct GpuParameters
-+	{
-+		uint32_t offset = 0;
-+		float* host = nullptr;
-+		size_t count = 0;
-+
-+		// count parameters from start
-+		GpuParameters Part(size_t start, size_t partCount) const
-+		{
-+			return { offset + (uint32_t)start, host + start, partCount };
-+		}
-+	};
-+
-+	struct GradientBlock
-+	{
-+		GpuParameters weights;
-+		GpuParameters dWeights;
-+		float learningRateScale = 1.0f;
-+	};
-+
-+	class GpuTrainingContext
-+	{
-+	public:
-+		// All memory is in one storage buffer: parameters first (numParameters floats at most, in all), then the arena.
-+		// Offsets are in floats. Parameter blocks start on 4 floats (for kernels that read them as vec4s) or, if it's more,
-+		// where the device can bind a uniform buffer, and the arena on 16.
-+		GpuTrainingContext(GpuDevice& device, size_t numWindows, size_t numParameters, size_t arenaCapacity) :
-+			device(device),
-+			numWindows(numWindows),
-+			parameterAlignment(std::max<size_t>(4, device.GetUniformOffsetAlignment() / sizeof(float))),
-+			parameterCapacity(ParameterCapacity(numParameters, parameterAlignment)),
-+			arena(this, (uint32_t)parameterCapacity, arenaCapacity, numWindows)
-+		{
-+			const VkDeviceSize bytes = (parameterCapacity + arenaCapacity) * sizeof(float);
-+
-+			CheckBufferSize(bytes, "training");
-+
-+			memory = device.CreateBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-+				VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-+
-+			// Cached: uncached (write-combined) memory reads back very slowly. A device without a cached coherent type
-+			// (perhaps MoltenVK) gets plain coherent memory.
-+			VkMemoryPropertyFlags stagingProperties = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-+
-+			if (!device.HasMemoryType(stagingProperties))
-+				stagingProperties &= ~VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-+
-+			staging = device.CreateBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, stagingProperties);
-+
-+			pipelines = std::make_unique<GpuPipelines>(device, memory, MaxPushConstants * (uint32_t)sizeof(uint32_t));
-+
-+			// Timestamps are only for timing and profiling: without them, GPU times are 0
-+			if (device.HasTimestamps())
-+			{
-+				VkQueryPoolCreateInfo queryInfo{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
-+				queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
-+				queryInfo.queryCount = 2 + MaxProfiledDispatches;
-+
-+				GPU_CHECK(vkCreateQueryPool(device.GetDevice(), &queryInfo, nullptr, &queryPool));
-+			}
-+
-+			commandBuffer = device.AllocateCommandBuffer();
-+		}
-+
-+		~GpuTrainingContext()
-+		{
-+			VkDevice vkDevice = device.GetDevice();
-+
-+			vkDeviceWaitIdle(vkDevice);
-+
-+			pipelines.reset();
-+
-+			device.FreeCommandBuffer(commandBuffer);
-+
+@@ -106,6 +106,10 @@ namespace gpugrad
+ 
+ 			device.FreeCommandBuffer(commandBuffer);
+ 
 +			for (size_t i = 0; i < slots.size(); i++)
 +				if ((i != currentSlot) && (slots[i].commandBuffer != VK_NULL_HANDLE))
 +					device.FreeCommandBuffer(slots[i].commandBuffer);
 +
-+			if (queryPool != VK_NULL_HANDLE)
-+				vkDestroyQueryPool(vkDevice, queryPool, nullptr);
+ 			if (queryPool != VK_NULL_HANDLE)
+ 				vkDestroyQueryPool(vkDevice, queryPool, nullptr);
+ 
+@@ -139,7 +143,27 @@ namespace gpugrad
+ 			if (span.GetNumCols() == 0)
+ 				return {};
+ 
+-			return { span.GetOffset(), span.GetOffset() + (uint32_t)((numWindows - 1) * span.GetWindowStride() + span.GetNumCols() * Channels) };
++			const uint32_t extent = (uint32_t)((numWindows - 1) * span.GetWindowStride() + span.GetNumCols() * Channels);
 +
-+			device.DestroyBuffer(staging);
-+			device.DestroyBuffer(memory);
++			if (span.GetFormat() != GpuFormat::F32)	// 16-bit elements: two a word
++				return { span.GetOffset() / 2, (span.GetOffset() + extent + 1) / 2 };
 +
-+			if (data.buffer != VK_NULL_HANDLE)
-+				device.DestroyBuffer(data);
-+
-+			if (upload.buffer != VK_NULL_HANDLE)
-+				device.DestroyBuffer(upload);
++			return { span.GetOffset(), span.GetOffset() + extent };
 +		}
 +
-+		GpuTrainingContext(const GpuTrainingContext&) = delete;
-+		GpuTrainingContext& operator=(const GpuTrainingContext&) = delete;
-+
-+		const GpuDevice& GetDevice() const
++		// Activations and layer gradients of a graph in fp16 and bf16. Set before the graph is planned. Throws if the device
++		// has no 16-bit storage.
++		void SetHalfMemory(bool half)
 +		{
-+			return device;
++			if (half && !device.HasStorage16())
++				throw std::runtime_error("This GPU has no 16-bit storage buffer access");
++
++			halfMemory = half;
 +		}
 +
-+		size_t GetNumWindows() const
++		bool HasHalfMemory() const
 +		{
-+			return numWindows;
-+		}
-+
-+		// The arena words a span covers, in every window
-+		template <int Channels>
-+		GpuRange RangeOf(const GpuSpan<Channels>& span) const
-+		{
-+			if (span.GetNumCols() == 0)
-+				return {};
-+
-+			return { span.GetOffset(), span.GetOffset() + (uint32_t)((numWindows - 1) * span.GetWindowStride() + span.GetNumCols() * Channels) };
-+		}
-+
-+		// A barrier after every kernel, as before weight-gradient kernels skipped theirs: for checking whether a wrong
-+		// result comes from a missing barrier
-+		void SetFullBarriers(bool full)
-+		{
-+			fullBarriers = full;
-+		}
-+
-+		// Whether the convolution kernels read their weights from uniform buffers rather than the storage buffer, where
-+		// they fit. The results are the same but for rounding; which is faster depends on the GPU. Not while recording.
-+		void SetUniformWeights(bool uniform)
-+		{
-+			uniformWeights = uniform;
-+
-+			// What was recorded reads them the other way
-+			recording = Recording::None;
++			return halfMemory;
+ 		}
+ 
+ 		// A barrier after every kernel, as before weight-gradient kernels skipped theirs: for checking whether a wrong
+@@ -157,6 +181,8 @@ namespace gpugrad
+ 
+ 			// What was recorded reads them the other way
+ 			recording = Recording::None;
 +			for (Slot& slot : slots)
 +				slot.recording = Recording::None;
-+		}
-+
-+		GpuArena& GetBufferArena()
-+		{
-+			return arena;
-+		}
-+
-+		// Parameters
-+
-+		GpuParameters AllocateParameters(size_t count)
-+		{
-+			parameterSize = (parameterSize + parameterAlignment - 1) & ~(parameterAlignment - 1);
-+
-+			if ((parameterSize + count) > parameterCapacity)
-+				throw std::runtime_error("GPU parameter memory is full");
-+
-+			GpuParameters result;
-+			result.offset = (uint32_t)parameterSize;
-+			result.host = HostMemory() + parameterSize;
-+			result.count = count;
-+
-+			std::fill_n(result.host, count, 0.0f);
-+
-+			parameterSize += count;
-+			parametersChanged = true;
-+
-+			return result;
-+		}
-+
-+		void AddWeightGradient(const GpuParameters& weights, const GpuParameters& dWeights, float learningRateScale = 1.0f)
-+		{
-+			gradientBlocks.push_back({ weights, dWeights, learningRateScale });
-+		}
-+
-+		const std::vector<GradientBlock>& GetGradientBlocks() const
-+		{
-+			return gradientBlocks;
-+		}
-+
-+		// Weight gradients are summed in two stages: a module's kernel writes numPartials partial sums of its count
-+		// gradients ([partial][gradient], at the returned offset), and Submit() adds every module's partials to their
-+		// gradients with one kernel. The memory persists from step to step, one area per gradient range.
-+		uint32_t AddGradientPartials(const GpuParameters& grads, size_t numPartials)
-+		{
-+			for (const GradientReduce& pending : pendingReduces)
-+			{
-+				if (pending.grads == grads.offset)
-+					throw std::runtime_error("A GPU module's weight gradient was recorded twice in one submit");
-+			}
-+
-+			const size_t numFloats = numPartials * grads.count;
-+
-+			PartialsArea& area = partialsAreas[grads.offset];
-+
-+			if (numFloats > area.capacity)
-+			{
-+				area.offset = arena.Allocate(numFloats);
-+				area.capacity = numFloats;
-+			}
-+
-+			pendingReduces.push_back({ area.offset, (uint32_t)numPartials, (uint32_t)grads.count, grads.offset });
-+
-+			return area.offset;
-+		}
-+
-+		// Call after changing parameters through their host pointers
-+		void ParametersChanged()
-+		{
-+			parametersChanged = true;
-+		}
-+
-+		void ZeroGradients()
-+		{
-+			for (const GradientBlock& block : gradientBlocks)
-+				std::fill_n(block.dWeights.host, block.dWeights.count, 0.0f);
-+
-+			parametersChanged = true;
-+		}
-+
-+		void DownloadParameters()
-+		{
-+			CopyNow(memory, staging, { { 0, 0, parameterSize * sizeof(float) } });
-+		}
-+
-+		// Read-only data for the kernels (the "data" buffer, binding 1), such as training data: numFloats floats,
-+		// replacing any earlier. Its contents come from UploadData(). Throws if the device can't allocate it. A buffer
-+		// that is already large enough is kept (so data replaced often, such as each mini-batch's, isn't reallocated
-+		// each time).
-+		void CreateData(size_t numFloats)
-+		{
-+			if ((data.buffer != VK_NULL_HANDLE) && (data.size >= numFloats * sizeof(float)))
-+				return;
-+
-+			if (data.buffer != VK_NULL_HANDLE)
-+			{
-+				pipelines->SetDataBuffer(memory);
-+
-+				device.DestroyBuffer(data);
-+			}
-+
-+			CheckBufferSize(numFloats * sizeof(float), "the training data");
-+
-+			data = device.CreateBuffer(numFloats * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-+				VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-+
-+			pipelines->SetDataBuffer(data);
-+
-+			// Changing the descriptor set invalidates what was recorded
-+			recording = Recording::None;
+ 		}
+ 
+ 		GpuArena& GetBufferArena()
+@@ -266,6 +292,8 @@ namespace gpugrad
+ 
+ 			// Changing the descriptor set invalidates what was recorded
+ 			recording = Recording::None;
 +			for (Slot& slot : slots)
 +				slot.recording = Recording::None;
-+		}
-+
-+		// count floats into the data buffer at offset (in floats)
-+		void UploadData(size_t offset, const float* values, size_t count)
-+		{
-+			UploadData(offset, { std::span<const float>(values, count) });
-+		}
-+
-+		// Parts one after another into the data buffer from offset (in floats), in one transfer. Goes through a
-+		// host-visible buffer that is kept (and grown when needed) for the next upload.
-+		void UploadData(size_t offset, std::initializer_list<std::span<const float>> parts)
-+		{
-+			VkDeviceSize bytes = 0;
-+
-+			for (const std::span<const float>& part : parts)
-+				bytes += part.size_bytes();
-+
-+			if (bytes == 0)
-+				return;
-+
-+			if (upload.size < bytes)
-+			{
-+				if (upload.buffer != VK_NULL_HANDLE)
-+					device.DestroyBuffer(upload);
-+
-+				upload = device.CreateBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-+			}
-+
-+			VkDeviceSize position = 0;
-+
-+			for (const std::span<const float>& part : parts)
-+			{
-+				if (!part.empty())
-+					std::memcpy((char*)upload.mapped + position, part.data(), part.size_bytes());
-+
-+				position += part.size_bytes();
-+			}
-+
-+			CopyNow(upload, data, { { 0, offset * sizeof(float), bytes } });
-+		}
-+
-+		void SetData(const float* values, size_t numFloats)
-+		{
-+			CreateData(numFloats);
-+
-+			UploadData(0, values, numFloats);
-+		}
-+
-+		// numWords words to the arena at offset, now (for constants such as tables; between submits)
-+		void UploadNow(uint32_t offset, const void* words, size_t numWords)
-+		{
-+			std::memcpy(HostMemory() + offset, words, numWords * sizeof(uint32_t));
-+
-+			CopyNow(staging, memory, { { offset * sizeof(float), offset * sizeof(float), numWords * sizeof(uint32_t) } });
-+		}
-+
-+		// Data, window by window: data holds numWindows windows of span.GetNumCols() columns
-+
-+		template <int Channels>
-+		void Upload(const GpuSpan<Channels>& span, const float* data)
-+		{
-+			const size_t windowFloats = span.GetNumCols() * Channels;
-+
-+			std::vector<VkBufferCopy> regions;
-+
-+			for (size_t window = 0; window < numWindows; window++)
-+			{
-+				const size_t offset = span.GetOffset() + window * span.GetWindowStride();
-+
-+				std::copy_n(data + window * windowFloats, windowFloats, HostMemory() + offset);
-+
-+				regions.push_back({ offset * sizeof(float), offset * sizeof(float), windowFloats * sizeof(float) });
-+			}
-+
-+			CopyNow(staging, memory, regions);
-+		}
-+
-+		template <int Channels>
-+		void Download(const GpuSpan<Channels>& span, float* data)
-+		{
-+			const size_t windowFloats = span.GetNumCols() * Channels;
-+
-+			std::vector<VkBufferCopy> regions;
-+
-+			for (size_t window = 0; window < numWindows; window++)
-+			{
-+				const size_t offset = span.GetOffset() + window * span.GetWindowStride();
-+
-+				regions.push_back({ offset * sizeof(float), offset * sizeof(float), windowFloats * sizeof(float) });
-+			}
-+
-+			CopyNow(memory, staging, regions);
-+
-+			for (size_t window = 0; window < numWindows; window++)
-+				std::copy_n(HostMemory() + span.GetOffset() + window * span.GetWindowStride(), windowFloats, data + window * windowFloats);
-+		}
-+
-+		// Recording: modules call Dispatch() between Begin() and Submit(). What was recorded can be run again with
-+		// Resubmit() (see CanResubmit()), skipping the recording.
-+
-+		void Begin()
-+		{
-+			GPU_CHECK(vkResetCommandBuffer(commandBuffer, 0));
-+
-+			VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-+
-+			GPU_CHECK(vkBeginCommandBuffer(commandBuffer, &beginInfo));
-+
-+			recording = parametersChanged ? Recording::WithParameterUpload : Recording::Started;
-+
-+			deferredReads.clear();
-+			barrierPending = false;
-+
-+			if (parametersChanged)
-+			{
-+				VkBufferCopy region{ 0, 0, parameterSize * sizeof(float) };
-+
-+				vkCmdCopyBuffer(commandBuffer, staging.buffer, memory.buffer, 1, &region);
-+
-+				Barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-+
-+				parametersChanged = false;
-+			}
-+
-+			if (queryPool != VK_NULL_HANDLE)
-+			{
-+				vkCmdResetQueryPool(commandBuffer, queryPool, 0, 2 + MaxProfiledDispatches);
-+				vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool, 0);
-+			}
-+
-+			profiledDispatches.clear();
-+
-+			numDispatches = 0;
-+
-+			pendingReduces.clear();
-+
-+			VkDescriptorSet descriptorSet = pipelines->GetDescriptorSet();
-+
-+			vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines->GetLayout(), 0, 1, &descriptorSet, 0, nullptr);
-+
-+			// The convolution kernels need something bound even when they don't read it
-+			BindUniforms(0, 0);
-+		}
-+
-+		// Records one kernel, then a barrier so the next kernel sees its results. The push constants are the kernel's
-+		// Push block (at most MaxPushConstants uints); the specialization constants have ids 0, 1, 2, ... What the
-+		// kernel writes isn't declared, so it also waits for any weight-gradient kernels before it.
-+		template <typename PushT>
-+		void Dispatch(const std::string& shader, const std::vector<uint32_t>& specialization, const PushT& push, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ = 1)
-+		{
-+			FlushDeferredBarrier();
-+
-+			RecordDispatch(shader, specialization, push, groupsX, groupsY, groupsZ);
-+
-+			EndDispatch(shader, true);
-+		}
-+
-+		// Dispatch(), for a kernel that writes only the given ranges: it only waits for the weight-gradient kernels before
-+		// it (see DispatchWeightGradient()) if it writes what they read
-+		template <typename PushT>
-+		void DispatchWrites(std::initializer_list<GpuRange> writes, const std::string& shader, const std::vector<uint32_t>& specialization, const PushT& push,
-+			uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ = 1)
-+		{
-+			for (const GpuRange& write : writes)
-+			{
-+				if (std::any_of(deferredReads.begin(), deferredReads.end(), [&](const GpuRange& read) { return read.Overlaps(write); }))
-+				{
-+					FlushDeferredBarrier();
-+
-+					break;
-+				}
-+			}
-+
-+			RecordDispatch(shader, specialization, push, groupsX, groupsY, groupsZ);
-+
-+			EndDispatch(shader, true);
-+		}
-+
-+		// Records a weight-gradient kernel without the barrier after it, so the kernels after it can run alongside it
-+		// (3-8% faster steps). It reads the given ranges, and writes only its gradient partials (AddGradientPartials()),
-+		// which only the gradient reduce reads. The barrier comes before the next kernel that writes what it reads (as
-+		// DispatchWrites() declares), any Dispatch() kernel, the reduce, and transfers.
-+		template <typename PushT>
-+		void DispatchWeightGradient(std::initializer_list<GpuRange> reads, const std::string& shader, const std::vector<uint32_t>& specialization, const PushT& push,
-+			uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ = 1)
-+		{
-+			RecordDispatch(shader, specialization, push, groupsX, groupsY, groupsZ);
-+
-+			if (fullBarriers)
-+			{
-+				EndDispatch(shader, true);
-+
-+				return;
-+			}
-+
-+			deferredReads.insert(deferredReads.end(), reads.begin(), reads.end());
-+			barrierPending = true;
-+
-+			EndDispatch(shader, false);
-+		}
-+
-+		// Records copying numWords words to the arena at offset (through the host copy), for the kernels after it
-+		void RecordUpload(uint32_t offset, const void* words, size_t numWords)
-+		{
-+			FlushDeferredBarrier();
-+
-+			SetHostWords(offset, words, numWords);
-+
-+			VkBufferCopy region{ offset * sizeof(float), offset * sizeof(float), numWords * sizeof(uint32_t) };
-+
-+			vkCmdCopyBuffer(commandBuffer, staging.buffer, memory.buffer, 1, &region);
-+
-+			Barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-+		}
-+
-+		// Records adding up the pending weight gradients and copying the parameters to their host copy: like
-+		// DownloadParameters() after Submit(), without a submit of its own
-+		void RecordDownloadParameters()
-+		{
-+			if (!pendingReduces.empty())
-+				RecordGradientReduce();
-+
-+			FlushDeferredBarrier();
-+
-+			VkBufferCopy region{ 0, 0, parameterSize * sizeof(float) };
-+
-+			vkCmdCopyBuffer(commandBuffer, memory.buffer, staging.buffer, 1, &region);
-+
-+			VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
-+			barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-+			barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-+
-+			vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
-+		}
-+
-+		// For the next kernel: binds its weights, and its mix-in's, as uniform buffers (shaders/weights.glsl). Returns
-+		// false if it should read them from the storage buffer instead: SetUniformWeights() is off, or they don't fit.
-+		bool BindUniformWeights(uint32_t weights, size_t numWeights, uint32_t mixWeights = 0, size_t numMixWeights = 0)
-+		{
-+			if (!uniformWeights || (numWeights > MaxUniformWeights) || (numMixWeights > MaxUniformWeights))
-+				return false;
-+
-+			if (((weights % parameterAlignment) != 0) || ((mixWeights % parameterAlignment) != 0))
-+				return false;
-+
-+			BindUniforms(weights, mixWeights);
-+
-+			return true;
-+		}
-+
-+		// Runs what was recorded and waits. Returns the GPU time in microseconds (0 without timestamps).
-+		double Submit()
-+		{
-+			if (!pendingReduces.empty())
-+				RecordGradientReduce();
-+
-+			if (queryPool != VK_NULL_HANDLE)
-+				vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool, 1);
-+
-+			GPU_CHECK(vkEndCommandBuffer(commandBuffer));
-+
-+			// Only a recording that uploads the parameters can run again after they change
-+			recording = (recording == Recording::WithParameterUpload) ? Recording::ReusableWithParameterUpload : Recording::Reusable;
-+
-+			device.SubmitAndWait(commandBuffer);
-+
-+			return ReadTimestamps();
-+		}
-+
-+		// Whether Resubmit() can run the last Begin()...Submit() recording again: nothing has invalidated it (such as
-+		// CreateData() reallocating), and it uploads the parameters if they have changed since. The caller keeps track of
-+		// whether the same commands are what it wants (the same kernels, push constants and grids).
-+		bool CanResubmit() const
-+		{
-+			if (recording == Recording::ReusableWithParameterUpload)
-+				return true;
-+
-+			return (recording == Recording::Reusable) && !parametersChanged;
-+		}
-+
-+		// Runs the last recording again and waits (see CanResubmit()): its uploads copy what is in the host copy now
-+		// (see SetHostWords()). Returns the GPU time in microseconds, as Submit() does.
-+		double Resubmit()
-+		{
-+			if (!CanResubmit())
-+				throw std::logic_error("GPU commands resubmitted without a reusable recording");
-+
-+			parametersChanged = false;
-+
-+			device.SubmitAndWait(commandBuffer);
-+
-+			return ReadTimestamps();
-+		}
-+
+ 		}
+ 
+ 		// count floats into the data buffer at offset (in floats)
+@@ -560,6 +588,26 @@ namespace gpugrad
+ 			return ReadTimestamps();
+ 		}
+ 
 +		// Several recordings can be kept, each in its own slot: what Begin(), Submit() and Resubmit() then work on. A
 +		// slot that was never used has nothing to resubmit.
 +		void SelectRecording(size_t slot)
@@ -1490,282 +198,13 @@ index e3cfa64..2967c52 100644
 +			currentSlot = slot;
 +		}
 +
-+		// Sets numWords words of the arena's host copy at offset: for a recorded upload (RecordUpload()) to copy when
-+		// it runs again
-+		void SetHostWords(uint32_t offset, const void* words, size_t numWords)
-+		{
-+			std::memcpy(HostMemory() + offset, words, numWords * sizeof(uint32_t));
-+		}
-+
-+
-+		// Profiling: a timestamp after every kernel (each kernel's time includes its barrier), totalled by shader name, or
-+		// (in detail) by shader, specialization constants and workgroup grid, which tell the model's layers apart
-+		struct KernelTime
-+		{
-+			double microseconds = 0;
-+			size_t count = 0;
-+		};
-+
-+		// Needs timestamps: without them, there's no profiling
-+		void SetProfiling(bool enable, bool detail = false)
-+		{
-+			profiling = enable && (queryPool != VK_NULL_HANDLE);
-+			profileDetail = detail;
-+		}
-+
-+		const std::map<std::string, KernelTime>& GetKernelTimes() const
-+		{
-+			return kernelTimes;
-+		}
-+
-+		// The kernels recorded since the last Begin()
-+		size_t GetNumDispatches() const
-+		{
-+			return numDispatches;
-+		}
-+
-+		void ResetKernelTimes()
-+		{
-+			kernelTimes.clear();
-+		}
-+
-+		static constexpr uint32_t MaxPushConstants = 16;
-+
-+		// With the whole submit's two timestamps, 4096 queries: the most Metal allows in a pool
-+		static constexpr uint32_t MaxProfiledDispatches = 4094;
-+
-+	private:
-+		// Room for numParameters floats in blocks that each start on a multiple of alignment: no block is empty, so each
-+		// takes at most alignment floats per parameter. Rounded up to 16, where the arena starts.
-+		static size_t ParameterCapacity(size_t numParameters, size_t alignment)
-+		{
-+			return ((alignment * numParameters) + 15) & ~(size_t)15;
-+		}
-+
-+		// Offsets in floats, multiples of parameterAlignment
-+		void BindUniforms(uint32_t weights, uint32_t mixWeights)
-+		{
-+			const uint32_t offsets[GpuPipelines::NumUniforms] = { weights * (uint32_t)sizeof(float), mixWeights * (uint32_t)sizeof(float) };
-+
-+			VkDescriptorSet descriptorSet = pipelines->GetUniformDescriptorSet();
-+
-+			vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines->GetLayout(), 1, 1, &descriptorSet, GpuPipelines::NumUniforms, offsets);
-+		}
-+
-+		// After a submit: totals each profiled kernel's time. Returns the GPU time in microseconds (0 without timestamps).
-+		double ReadTimestamps()
-+		{
-+			if (queryPool == VK_NULL_HANDLE)
-+				return 0;
-+
-+			const uint32_t numQueries = 2 + (uint32_t)profiledDispatches.size();
-+
-+			std::vector<uint64_t> stamps(numQueries);
-+
-+			GPU_CHECK(vkGetQueryPoolResults(device.GetDevice(), queryPool, 0, numQueries, numQueries * sizeof(uint64_t), stamps.data(), sizeof(uint64_t),
-+				VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
-+
-+			// Profiled kernels: the time from the previous timestamp
-+			uint64_t previous = stamps[0];
-+
-+			for (size_t i = 0; i < profiledDispatches.size(); i++)
-+			{
-+				KernelTime& time = kernelTimes[profiledDispatches[i]];
-+
-+				time.microseconds += ToMicroseconds(stamps[2 + i] - previous);
-+				time.count++;
-+
-+				previous = stamps[2 + i];
-+			}
-+
-+			return ToMicroseconds(stamps[1] - stamps[0]);
-+		}
-+
-+		// Throws if a buffer is larger than the device can allocate
-+		void CheckBufferSize(VkDeviceSize bytes, const char* what) const
-+		{
-+			if (bytes > device.GetMaxBufferBytes())
-+			{
-+				throw std::runtime_error(std::string("the GPU's buffers are limited to ") + std::to_string(device.GetMaxBufferBytes() >> 20) + " MB, and " + what + " needs " +
-+					std::to_string(bytes >> 20) + " MB");
-+			}
-+		}
-+
-+		double ToMicroseconds(uint64_t ticks) const
-+		{
-+			return (double)ticks * device.GetTimestampPeriodNs() / 1000.0;
-+		}
-+
-+		float* HostMemory()
-+		{
-+			return static_cast<float*>(staging.mapped);
-+		}
-+
-+		template <typename PushT>
-+		void RecordDispatch(const std::string& shader, const std::vector<uint32_t>& specialization, const PushT& push, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ)
-+		{
-+			static_assert(sizeof(PushT) <= MaxPushConstants * sizeof(uint32_t));
-+
-+			vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines->Get(shader, specialization));
-+			vkCmdPushConstants(commandBuffer, pipelines->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushT), &push);
-+			vkCmdDispatch(commandBuffer, groupsX, groupsY, groupsZ);
-+
-+			numDispatches++;
-+
-+			if (profiling && profileDetail)
-+			{
-+				dispatchLabel = shader + " [";
-+
-+				for (size_t i = 0; i < specialization.size(); i++)
-+					dispatchLabel += (i ? "," : "") + std::to_string(specialization[i]);
-+
-+				dispatchLabel += "] " + std::to_string(groupsX) + "x" + std::to_string(groupsY) + "x" + std::to_string(groupsZ);
-+			}
-+		}
-+
-+		// After a kernel: the barrier (which also covers any weight-gradient kernels before it), and its profiling timestamp
-+		void EndDispatch(const std::string& shader, bool barrier)
-+		{
-+			if (barrier)
-+			{
-+				Barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-+
-+				deferredReads.clear();
-+				barrierPending = false;
-+			}
-+
-+			if (profiling && (profiledDispatches.size() < MaxProfiledDispatches))
-+			{
-+				vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queryPool, 2 + (uint32_t)profiledDispatches.size());
-+
-+				profiledDispatches.push_back(profileDetail ? dispatchLabel : shader);
-+			}
-+		}
-+
-+		// The barrier the weight-gradient kernels since the last one skipped, if any: for the kernels and transfers after it
-+		void FlushDeferredBarrier()
-+		{
-+			if (!barrierPending)
-+				return;
-+
-+			VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
-+			barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-+			barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-+
-+			vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier,
-+				0, nullptr, 0, nullptr);
-+
-+			deferredReads.clear();
-+			barrierPending = false;
-+		}
-+
-+		// For the kernels and transfers after it
-+		void Barrier(VkPipelineStageFlags sourceStage, VkAccessFlags sourceAccess)
-+		{
-+			VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
-+			barrier.srcAccessMask = sourceAccess;
-+			barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-+
-+			// Uniform buffers hold only weights, which only transfers write
-+			if (sourceStage == VK_PIPELINE_STAGE_TRANSFER_BIT)
-+				barrier.dstAccessMask |= VK_ACCESS_UNIFORM_READ_BIT;
-+
-+			vkCmdPipelineBarrier(commandBuffer, sourceStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier,
-+				0, nullptr, 0, nullptr);
-+		}
-+
-+		// One reduce_partials kernel for every pending gradient. Its table, in the arena, gives each workgroup's job and
-+		// first gradient, then each job's partials, numPartials, count and gradients. The table stays the same from step
-+		// to step, so it is only copied to the GPU when it changes.
-+		void RecordGradientReduce()
-+		{
-+			// The partials must be complete, and the weight-gradient kernels done reading, before the table upload
-+			FlushDeferredBarrier();
-+
-+			std::vector<uint32_t> groups;
-+
-+			for (size_t job = 0; job < pendingReduces.size(); job++)
-+			{
-+				for (uint32_t first = 0; first < pendingReduces[job].count; first += GroupSize)
-+				{
-+					groups.push_back((uint32_t)job);
-+					groups.push_back(first);
-+				}
-+			}
-+
-+			std::vector<uint32_t> table = groups;
-+
-+			for (const GradientReduce& job : pendingReduces)
-+				table.insert(table.end(), { job.partials, job.numPartials, job.count, job.grads });
-+
-+			if (table != reduceTable)
-+			{
-+				if (table.size() > reduceTableCapacity)
-+				{
-+					reduceTableOffset = arena.Allocate(table.size());
-+					reduceTableCapacity = table.size();
-+				}
-+
-+				std::memcpy(HostMemory() + reduceTableOffset, table.data(), table.size() * sizeof(uint32_t));
-+
-+				VkBufferCopy region{ reduceTableOffset * sizeof(float), reduceTableOffset * sizeof(float), table.size() * sizeof(uint32_t) };
-+
-+				vkCmdCopyBuffer(commandBuffer, staging.buffer, memory.buffer, 1, &region);
-+
-+				Barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-+
-+				reduceTable = std::move(table);
-+			}
-+
-+			const uint32_t numGroups = (uint32_t)(groups.size() / 2);
-+
-+			struct
-+			{
-+				uint32_t table, numGroups;
-+			} push = { reduceTableOffset, numGroups };
-+
-+			Dispatch("reduce_partials", {}, push, numGroups, 1);
-+
-+			pendingReduces.clear();
-+		}
-+
-+		void CopyNow(const DeviceBuffer& source, const DeviceBuffer& dest, const std::vector<VkBufferCopy>& regions)
-+		{
-+			VkCommandBuffer copyCommands = device.AllocateCommandBuffer();
-+
-+			VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-+			beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-+
-+			GPU_CHECK(vkBeginCommandBuffer(copyCommands, &beginInfo));
-+
-+			vkCmdCopyBuffer(copyCommands, source.buffer, dest.buffer, (uint32_t)regions.size(), regions.data());
-+
-+			GPU_CHECK(vkEndCommandBuffer(copyCommands));
-+
-+			device.SubmitAndWait(copyCommands);
-+
-+			device.FreeCommandBuffer(copyCommands);
-+		}
-+
-+		GpuDevice& device;
-+		size_t numWindows;
-+
-+		size_t parameterAlignment;	// of each block, in floats (a power of 2)
-+		size_t parameterCapacity;
-+		size_t parameterSize = 0;
-+		bool parametersChanged = false;
-+
-+		// What the command buffer holds
-+		enum class Recording
-+		{
-+			None,
-+			Started,						// being recorded (or submitted with Download() and friends' own buffers)
-+			WithParameterUpload,			// being recorded, starting with the parameter upload
-+			Reusable,						// recorded and submitted, without the parameter upload
-+			ReusableWithParameterUpload		// recorded and submitted, with it
-+		};
-+
-+		Recording recording = Recording::None;
+ 		// Sets numWords words of the arena's host copy at offset: for a recorded upload (RecordUpload()) to copy when
+ 		// it runs again
+ 		void SetHostWords(uint32_t offset, const void* words, size_t numWords)
+@@ -836,6 +884,15 @@ namespace gpugrad
+ 		};
+ 
+ 		Recording recording = Recording::None;
 +
 +		struct Slot
 +		{
@@ -1775,52 +214,195 @@ index e3cfa64..2967c52 100644
 +
 +		std::vector<Slot> slots;		// the recordings not current (see SelectRecording())
 +		size_t currentSlot = 0;
-+		std::vector<GradientBlock> gradientBlocks;
+ 		std::vector<GradientBlock> gradientBlocks;
+ 
+ 		GpuArena arena;
+@@ -861,6 +918,7 @@ namespace gpugrad
+ 		bool barrierPending = false;
+ 		bool fullBarriers = false;
+ 		bool uniformWeights = false;
++		bool halfMemory = false;
+ 
+ 		struct GradientReduce
+ 		{
+diff --git a/gpugrad/GpuConv1D.h b/gpugrad/GpuConv1D.h
+index dc20ff1..f9d1528 100644
+--- a/gpugrad/GpuConv1D.h
++++ b/gpugrad/GpuConv1D.h
+@@ -42,7 +42,7 @@ namespace gpugrad
+ 			assert(input.GetNumCols() == (output.GetNumCols() + GetReceptiveField()));
+ 			assert(mixInput.GetNumCols() == output.GetNumCols());
+ 
+-			const ConvMixIn mix = { (uint32_t)MixChannels, mixInput.GetOffset(), mixInput.GetWindowStride(), mixIn.GetParameters().offset, MixBias };
++			const ConvMixIn mix = { (uint32_t)MixChannels, mixInput.GetOffset(), mixInput.GetWindowStride(), mixIn.GetParameters().offset, MixBias, mixInput.GetFormat() };
+ 
+ 			RecordConvForward(input, output, weights, KernelSize, Dilation, DoBias, false, GpuSpan<OutChannels>(), mix);
+ 		}
+@@ -57,7 +57,7 @@ namespace gpugrad
+ 			assert(mixInput.GetNumCols() == output.GetNumCols());
+ 			assert(activation != ConvActivation::None);
+ 
+-			const ConvMixIn mix = { (uint32_t)MixChannels, mixInput.GetOffset(), mixInput.GetWindowStride(), mixIn.GetParameters().offset, MixBias };
++			const ConvMixIn mix = { (uint32_t)MixChannels, mixInput.GetOffset(), mixInput.GetWindowStride(), mixIn.GetParameters().offset, MixBias, mixInput.GetFormat() };
+ 
+ 			RecordConvForward(input, output, weights, KernelSize, Dilation, DoBias, false, GpuSpan<OutChannels>(), mix, activation, tailTo);
+ 		}
+diff --git a/gpugrad/GpuConvKernels.h b/gpugrad/GpuConvKernels.h
+index da2860d..4a80004 100644
+--- a/gpugrad/GpuConvKernels.h
++++ b/gpugrad/GpuConvKernels.h
+@@ -90,6 +90,7 @@ namespace gpugrad
+ 		uint32_t stride = 0;
+ 		uint32_t weights = 0;
+ 		bool doBias = false;
++		GpuFormat format = GpuFormat::F32;
+ 	};
+ 
+ 	// An activation the convolution kernels can apply themselves (ACTIVATION in conv_forward.comp and
+@@ -139,8 +140,14 @@ namespace gpugrad
+ 		const bool uniformWeights = context->BindUniformWeights(weights.offset, ConvNumWeights(InChannels, OutChannels, kernelSize, doBias),
+ 			mix.weights, (mix.channels > 0) ? ConvNumWeights((int)mix.channels, OutChannels, 1, mix.doBias) : 0);
+ 
+-		context->DispatchWrites({ context->RangeOf(output), context->RangeOf(tailTo) }, "conv_forward",
+-			{ InChannels, OutChannels, (uint32_t)kernelSize, (uint32_t)dilation, doBias, accumulate, add, mix.channels, mix.doBias, (uint32_t)activation, tail, vecIn, vecOut, uniformWeights },
++		const uint32_t formats = PackFormats({ input.GetFormat(), output.GetFormat(), addend.GetFormat(), mix.format, tailTo.GetFormat() });
 +
-+		GpuArena arena;
++		std::vector<uint32_t> specialization = { InChannels, OutChannels, (uint32_t)kernelSize, (uint32_t)dilation, doBias, accumulate, add, mix.channels, mix.doBias, (uint32_t)activation, tail, vecIn, vecOut, uniformWeights };
 +
-+		DeviceBuffer memory;
-+		DeviceBuffer staging;	// host copy of memory, for parameters and transfers
-+		DeviceBuffer data;		// see SetData()
-+		DeviceBuffer upload;	// host-visible, for UploadData()
++		if (formats != 0)
++			specialization.push_back(formats);
 +
-+		std::unique_ptr<GpuPipelines> pipelines;
++		context->DispatchWrites({ context->RangeOf(output), context->RangeOf(tailTo) }, formats ? "conv_forward_h16" : "conv_forward", specialization,
+ 			push, NumGroups(output.GetNumCols()), (uint32_t)context->GetNumWindows());
+ 	}
+ 
+@@ -174,8 +181,14 @@ namespace gpugrad
+ 
+ 		const bool uniformWeights = context->BindUniformWeights(weights.offset, ConvNumWeights(InChannels, OutChannels, kernelSize, false));
+ 
+-		context->DispatchWrites({ context->RangeOf(dInput) }, "conv_input_grad",
+-			{ InChannels, OutChannels, (uint32_t)kernelSize, (uint32_t)dilation, accumulate, add, (uint32_t)activation, vecIn, vecOut, uniformWeights }, push,
++		const uint32_t formats = PackFormats({ dOutput.GetFormat(), dInput.GetFormat(), dAddend.GetFormat(), activationOutput.GetFormat() });
 +
-+		VkQueryPool queryPool = VK_NULL_HANDLE;
-+		VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
++		std::vector<uint32_t> specialization = { InChannels, OutChannels, (uint32_t)kernelSize, (uint32_t)dilation, accumulate, add, (uint32_t)activation, vecIn, vecOut, uniformWeights };
 +
-+		bool profiling = false;
-+		bool profileDetail = false;
-+		std::string dispatchLabel;	// the last kernel's, with profileDetail
-+		size_t numDispatches = 0;
++		if (formats != 0)
++			specialization.push_back(formats);
 +
-+		// Weight-gradient kernels recorded since the last barrier (DispatchWeightGradient()): what they read, and whether
-+		// there are any
-+		std::vector<GpuRange> deferredReads;
-+		bool barrierPending = false;
-+		bool fullBarriers = false;
-+		bool uniformWeights = false;
++		context->DispatchWrites({ context->RangeOf(dInput) }, formats ? "conv_input_grad_h16" : "conv_input_grad", specialization, push,
+ 			NumGroups(dInput.GetNumCols()), (uint32_t)context->GetNumWindows());
+ 	}
+ 
+@@ -204,7 +217,14 @@ namespace gpugrad
+ 		} sumPush = { input.GetOffset(), input.GetWindowStride(), dOutput.GetOffset(), dOutput.GetWindowStride(), (uint32_t)dOutput.GetNumCols(),
+ 			partials, numChunks };
+ 
+-		context->DispatchWeightGradient({ context->RangeOf(input), context->RangeOf(dOutput) }, "conv_weight_grad", { InChannels, OutChannels, (uint32_t)kernelSize, (uint32_t)dilation, doBias, samplesPerThread, outTile },
++		const uint32_t formats = PackFormats({ input.GetFormat(), dOutput.GetFormat() });
 +
-+		struct GradientReduce
++		std::vector<uint32_t> specialization = { InChannels, OutChannels, (uint32_t)kernelSize, (uint32_t)dilation, doBias, samplesPerThread, outTile };
++
++		if (formats != 0)
++			specialization.push_back(formats);
++
++		context->DispatchWeightGradient({ context->RangeOf(input), context->RangeOf(dOutput) }, formats ? "conv_weight_grad_h16" : "conv_weight_grad", specialization,
+ 			sumPush, numChunks, numWindows, (uint32_t)kernelSize * numTiles);
+ 	}
+ 
+diff --git a/gpugrad/GpuDevice.h b/gpugrad/GpuDevice.h
+index 041e6e2..7667940 100644
+--- a/gpugrad/GpuDevice.h
++++ b/gpugrad/GpuDevice.h
+@@ -125,6 +125,7 @@ namespace gpugrad
+ 
+ 		// Whether the driver is RADV, Mesa's for AMD GPUs (the usual one on Linux)
+ 		bool IsRadv() const { return isRadv; }
++		bool HasStorage16() const { return hasStorage16; }
+ 
+ 		// Whether a memory type has all these properties
+ 		bool HasMemoryType(VkMemoryPropertyFlags properties) const
+@@ -223,6 +224,7 @@ namespace gpugrad
+ 		}
+ 
+ 	private:
++		bool hasStorage16 = false;
+ 		// Destroys what exists (all of it, or what a failed constructor made)
+ 		void Destroy()
+ 		{
+@@ -433,7 +435,18 @@ namespace gpugrad
+ 			queueInfo.queueCount = 1;
+ 			queueInfo.pQueuePriorities = &priority;
+ 
++			// 16-bit storage buffer access, for the 16-bit kernels, where the device has it
++			VkPhysicalDevice16BitStorageFeatures storage16{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES };
++			VkPhysicalDeviceFeatures2 features{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
++			features.pNext = &storage16;
++			vkGetPhysicalDeviceFeatures2(physicalDevice, &features);
++			hasStorage16 = storage16.storageBuffer16BitAccess == VK_TRUE;
++
++			VkPhysicalDevice16BitStorageFeatures enable16{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES };
++			enable16.storageBuffer16BitAccess = storage16.storageBuffer16BitAccess;
++
+ 			VkDeviceCreateInfo deviceInfo{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
++			deviceInfo.pNext = &enable16;
+ 			deviceInfo.queueCreateInfoCount = 1;
+ 			deviceInfo.pQueueCreateInfos = &queueInfo;
+ 
+diff --git a/gpugrad/GpuGraph.h b/gpugrad/GpuGraph.h
+index 4b157cd..3982729 100644
+--- a/gpugrad/GpuGraph.h
++++ b/gpugrad/GpuGraph.h
+@@ -23,6 +23,7 @@ namespace cpugrad
+ 			gpugrad::GpuTrainingContext* Context = nullptr;
+ 			uint32_t Offset = 0;
+ 			uint32_t Stride = 0;
++			gpugrad::GpuFormat Format = gpugrad::GpuFormat::F32;
+ 		};
+ 
+ 		static constexpr bool HasFusedKernels = true;
+@@ -35,19 +36,30 @@ namespace cpugrad
+ 		// The same memory for something smaller
+ 		static Memory Resize(const Memory& memory, size_t size)
+ 		{
+-			return { memory.Context, memory.Offset, (uint32_t)size };
++			return { memory.Context, memory.Offset, (uint32_t)size, memory.Format };
++		}
++
++		// The graph's own memory, in 16 bits if the context says so (the caller's stays fp32). It takes half of the
++		// words allocated for it: less to move, not less memory.
++		static void SetFormat(Memory& memory, bool gradient)
 +		{
-+			uint32_t partials, numPartials, count, grads;
-+		};
++			if (!memory.Context->HasHalfMemory())
++				return;
 +
-+		struct PartialsArea
-+		{
-+			uint32_t offset = 0;
-+			size_t capacity = 0;
-+		};
-+
-+		std::vector<GradientReduce> pendingReduces;
-+		std::map<uint32_t, PartialsArea> partialsAreas;	// by gradient offset
-+		std::vector<uint32_t> reduceTable;			// as last copied to the GPU
-+		uint32_t reduceTableOffset = 0;
-+		size_t reduceTableCapacity = 0;
-+		std::vector<std::string> profiledDispatches;
-+		std::map<std::string, KernelTime> kernelTimes;
-+	};
-+}
++			memory.Offset *= 2;
++			memory.Format = gradient ? gpugrad::GpuFormat::BF16 : gpugrad::GpuFormat::F16;
+ 		}
+ 
+ 		template <int Channels>
+ 		static Memory GetMemory(const gpugrad::GpuSpan<Channels>& span)
+ 		{
+-			return { span.GetContext(), span.GetOffset(), span.GetWindowStride() };
++			return { span.GetContext(), span.GetOffset(), span.GetWindowStride(), span.GetFormat() };
+ 		}
+ 
+ 		template <int Channels>
+ 		static gpugrad::GpuSpan<Channels> MakeBuffer(const Memory& memory, size_t startCol, size_t numCols)
+ 		{
+-			return gpugrad::GpuSpan<Channels>(memory.Context, memory.Offset + (uint32_t)(startCol * Channels), numCols, memory.Stride);
++			return gpugrad::GpuSpan<Channels>(memory.Context, memory.Offset + (uint32_t)(startCol * Channels), numCols, memory.Stride, memory.Format);
+ 		}
+ 	};
+ 
+@@ -123,7 +135,7 @@ namespace cpugrad
+ 			{
+ 				const auto span = input.template Get<In>();
+ 
+-				return { (uint32_t)In, span.GetOffset(), span.GetWindowStride(), module.GetParameters().offset, DoBias };
++				return { (uint32_t)In, span.GetOffset(), span.GetWindowStride(), module.GetParameters().offset, DoBias, span.GetFormat() };
+ 			}
+ 
+ 		private:
 diff --git a/gpugrad/GpuMrStft.h b/gpugrad/GpuMrStft.h
 index 23f8375..da84756 100644
 --- a/gpugrad/GpuMrStft.h
@@ -1986,11 +568,58 @@ index 23f8375..da84756 100644
 +		double convergenceWeight = 0;
  	};
  }
+diff --git a/gpugrad/GpuOps.h b/gpugrad/GpuOps.h
+index 199d5e9..8270efb 100644
+--- a/gpugrad/GpuOps.h
++++ b/gpugrad/GpuOps.h
+@@ -57,7 +57,14 @@ namespace gpugrad
+ 
+ 		GpuTrainingContext* context = to.GetContext();
+ 
+-		context->DispatchWrites({ context->RangeOf(to) }, "elementwise", { Channels, (uint32_t)op }, push, NumGroups(to.GetNumCols()), (uint32_t)context->GetNumWindows());
++		const uint32_t formats = PackFormats({ from.GetFormat(), to.GetFormat() });
++
++		std::vector<uint32_t> specialization = { Channels, (uint32_t)op };
++
++		if (formats != 0)
++			specialization.push_back(formats);
++
++		context->DispatchWrites({ context->RangeOf(to) }, formats ? "elementwise_h16" : "elementwise", specialization, push, NumGroups(to.GetNumCols()), (uint32_t)context->GetNumWindows());
+ 	}
+ 
+ 	template <int Channels>
 diff --git a/gpugrad/GpuShaders.h b/gpugrad/GpuShaders.h
-index 99a019d..232e04c 100644
+index 99a019d..01ef13f 100644
 --- a/gpugrad/GpuShaders.h
 +++ b/gpugrad/GpuShaders.h
-@@ -53,6 +53,9 @@ namespace gpugrad
+@@ -22,6 +22,26 @@ namespace gpugrad
+ 
+ 	namespace spirv
+ 	{
++		inline constexpr uint32_t activation_h16[] = {
++#include "activation_h16.spv.inc"
++		};
++
++		inline constexpr uint32_t conv_forward_h16[] = {
++#include "conv_forward_h16.spv.inc"
++		};
++
++		inline constexpr uint32_t conv_input_grad_h16[] = {
++#include "conv_input_grad_h16.spv.inc"
++		};
++
++		inline constexpr uint32_t conv_weight_grad_h16[] = {
++#include "conv_weight_grad_h16.spv.inc"
++		};
++
++		inline constexpr uint32_t elementwise_h16[] = {
++#include "elementwise_h16.spv.inc"
++		};
++
+ 		inline constexpr uint32_t activation[] = {
+ #include "activation.spv.inc"
+ 		};
+@@ -53,6 +73,9 @@ namespace gpugrad
  		inline constexpr uint32_t mse_loss[] = {
  #include "mse_loss.spv.inc"
  		};
@@ -2000,7 +629,7 @@ index 99a019d..232e04c 100644
  
  		inline constexpr uint32_t elementwise[] = {
  #include "elementwise.spv.inc"
-@@ -66,6 +69,18 @@ namespace gpugrad
+@@ -66,6 +89,18 @@ namespace gpugrad
  #include "mrstft_overlap_add.spv.inc"
  		};
  
@@ -2019,7 +648,19 @@ index 99a019d..232e04c 100644
  		inline constexpr uint32_t reduce_partials[] = {
  #include "reduce_partials.spv.inc"
  		};
-@@ -84,8 +99,12 @@ namespace gpugrad
+@@ -75,6 +110,11 @@ namespace gpugrad
+ 	{
+ #define GPUGRAD_SHADER(shader) if (name == #shader) return { spirv::shader, std::size(spirv::shader) };
+ 
++		GPUGRAD_SHADER(activation_h16)
++		GPUGRAD_SHADER(conv_forward_h16)
++		GPUGRAD_SHADER(conv_input_grad_h16)
++		GPUGRAD_SHADER(conv_weight_grad_h16)
++		GPUGRAD_SHADER(elementwise_h16)
+ 		GPUGRAD_SHADER(activation)
+ 		GPUGRAD_SHADER(conv_forward)
+ 		GPUGRAD_SHADER(conv_input_grad)
+@@ -84,8 +124,12 @@ namespace gpugrad
  		GPUGRAD_SHADER(fft_inverse)
  		GPUGRAD_SHADER(gather_windows)
  		GPUGRAD_SHADER(mse_loss)
@@ -2032,6 +673,559 @@ index 99a019d..232e04c 100644
  		GPUGRAD_SHADER(reduce_partials)
  
  #undef GPUGRAD_SHADER
+diff --git a/gpugrad/GpuSpan.h b/gpugrad/GpuSpan.h
+index 2e1fcfe..b188c4e 100644
+--- a/gpugrad/GpuSpan.h
++++ b/gpugrad/GpuSpan.h
+@@ -36,6 +36,29 @@ namespace gpugrad
+ 		return true;
+ 	}
+ 
++	// How a span's numbers are stored (see common.glsl): a 16-bit span's offset is in 16-bit elements
++	enum class GpuFormat : uint32_t
++	{
++		F32 = 0,
++		F16 = 1,	// activations
++		BF16 = 2	// layer gradients
++	};
++
++	// The FORMATS specialization constant of a 16-bit kernel; 0 if every operand is fp32
++	inline uint32_t PackFormats(std::initializer_list<GpuFormat> formats)
++	{
++		uint32_t packed = 0;
++		uint32_t shift = 0;
++
++		for (GpuFormat format : formats)
++		{
++			packed |= (uint32_t)format << shift;
++			shift += 2;
++		}
++
++		return packed;
++	}
++
+ 	// A range of arena words, [begin, end). An empty range overlaps nothing.
+ 	struct GpuRange
+ 	{
+@@ -59,11 +82,12 @@ namespace gpugrad
+ 		{
+ 		}
+ 
+-		GpuSpan(GpuTrainingContext* context, uint32_t offset, size_t numCols, uint32_t windowStride) :
++		GpuSpan(GpuTrainingContext* context, uint32_t offset, size_t numCols, uint32_t windowStride, GpuFormat format = GpuFormat::F32) :
+ 			context(context),
+ 			offset(offset),
+ 			numCols(numCols),
+-			windowStride(windowStride)
++			windowStride(windowStride),
++			format(format)
+ 		{
+ 		}
+ 
+@@ -71,7 +95,7 @@ namespace gpugrad
+ 		{
+ 			assert((startCol + sliceCols) <= numCols);
+ 
+-			return GpuSpan(context, offset + (uint32_t)(startCol * Channels), sliceCols, windowStride);
++			return GpuSpan(context, offset + (uint32_t)(startCol * Channels), sliceCols, windowStride, format);
+ 		}
+ 
+ 		GpuSpan Slice(size_t sliceCols) const
+@@ -94,6 +118,11 @@ namespace gpugrad
+ 			return windowStride;
+ 		}
+ 
++		GpuFormat GetFormat() const
++		{
++			return format;
++		}
++
+ 		GpuTrainingContext* GetContext() const
+ 		{
+ 			return context;
+@@ -107,5 +136,6 @@ namespace gpugrad
+ 		uint32_t offset = 0;
+ 		size_t numCols = 0;
+ 		uint32_t windowStride = 0;
++		GpuFormat format = GpuFormat::F32;
+ 	};
+ }
+diff --git a/gpugrad/GpuVulkan.h b/gpugrad/GpuVulkan.h
+index 6152a83..d8bb028 100644
+--- a/gpugrad/GpuVulkan.h
++++ b/gpugrad/GpuVulkan.h
+@@ -53,6 +53,7 @@
+ 	X(vkCreateDescriptorPool) \
+ 	X(vkCreateDescriptorSetLayout) \
+ 	X(vkCreateDevice) \
++	X(vkGetPhysicalDeviceFeatures2) \
+ 	X(vkCreateFence) \
+ 	X(vkCreateInstance) \
+ 	X(vkCreatePipelineLayout) \
+diff --git a/gpugrad/shaders/activation.comp b/gpugrad/shaders/activation.comp
+index 8e1f4a5..4a9f676 100644
+--- a/gpugrad/shaders/activation.comp
++++ b/gpugrad/shaders/activation.comp
+@@ -11,6 +11,8 @@
+ 
+ #include "common.glsl"
+ 
++FORMAT_CONSTANT(5)
++
+ layout(constant_id = 0) const uint C = 1;
+ layout(constant_id = 1) const uint TYPE = 0;	// cpugrad::ActivationType: 0 LeakyReLU, 1 FastTanh
+ layout(constant_id = 2) const uint MODE = 0;	// 0 forward, 1 backward, 2 backward from output
+@@ -83,7 +85,7 @@ void main()
+ 	{
+ 		for (uint c = 0; c < C; c += 4)
+ 		{
+-			const vec4 a = Load4(aBase + c);
++			const vec4 a = Load4As(FORMAT(0), aBase + c);
+ 
+ 			aValues[c] = a.x;
+ 			aValues[c + 1] = a.y;
+@@ -92,7 +94,7 @@ void main()
+ 
+ 			if (MODE != 0)
+ 			{
+-				const vec4 b = Load4(bBase + c);
++				const vec4 b = Load4As(FORMAT(1), bBase + c);
+ 
+ 				bValues[c] = b.x;
+ 				bValues[c + 1] = b.y;
+@@ -105,10 +107,10 @@ void main()
+ 	{
+ 		for (uint c = 0; c < C; c++)
+ 		{
+-			aValues[c] = arena[aBase + c];
++			aValues[c] = LoadAs(FORMAT(0), aBase + c);
+ 
+ 			if (MODE != 0)
+-				bValues[c] = arena[bBase + c];
++				bValues[c] = LoadAs(FORMAT(1), bBase + c);
+ 		}
+ 	}
+ 
+@@ -150,7 +152,7 @@ void main()
+ 		{
+ 			for (uint c = 0; c < C; c += 4)
+ 			{
+-				const vec4 v = Load4(tailBase + c);
++				const vec4 v = Load4As(FORMAT(3), tailBase + c);
+ 
+ 				tail[c] = v.x + results[c];
+ 				tail[c + 1] = v.y + results[c + 1];
+@@ -160,12 +162,12 @@ void main()
+ 		}
+ 
+ 		for (uint c = 0; c < C; c += 4)
+-			Store4(cBase + c, vec4(results[c], results[c + 1], results[c + 2], results[c + 3]));
++			Store4As(FORMAT(2), cBase + c, vec4(results[c], results[c + 1], results[c + 2], results[c + 3]));
+ 
+ 		if (inTail)
+ 		{
+ 			for (uint c = 0; c < C; c += 4)
+-				Store4(tailBase + c, vec4(tail[c], tail[c + 1], tail[c + 2], tail[c + 3]));
++				Store4As(FORMAT(3), tailBase + c, vec4(tail[c], tail[c + 1], tail[c + 2], tail[c + 3]));
+ 		}
+ 	}
+ 	else
+@@ -173,16 +175,16 @@ void main()
+ 		if (inTail)
+ 		{
+ 			for (uint c = 0; c < C; c++)
+-				tail[c] = arena[tailBase + c] + results[c];
++				tail[c] = LoadAs(FORMAT(3), tailBase + c) + results[c];
+ 		}
+ 
+ 		for (uint c = 0; c < C; c++)
+-			arena[cBase + c] = results[c];
++			StoreAs(FORMAT(2), cBase + c, results[c]);
+ 
+ 		if (inTail)
+ 		{
+ 			for (uint c = 0; c < C; c++)
+-				arena[tailBase + c] = tail[c];
++				StoreAs(FORMAT(3), tailBase + c, tail[c]);
+ 		}
+ 	}
+ }
+diff --git a/gpugrad/shaders/common.glsl b/gpugrad/shaders/common.glsl
+index 5583ae2..adb098c 100644
+--- a/gpugrad/shaders/common.glsl
++++ b/gpugrad/shaders/common.glsl
+@@ -5,6 +5,10 @@
+ // constants. A span's element (window, col, channel) is at offset + window * windowStride + col * channels + channel.
+ // Kernels that work per sample run one thread per column, with gl_WorkGroupID.y = window.
+ 
++#ifdef HALF
++#extension GL_EXT_shader_16bit_storage : require
++#endif
++
+ #define GROUP_SIZE 64
+ #define MAX_SUBGROUPS 8			// GROUP_SIZE / the smallest supported subgroup size (8)
+ 
+@@ -37,6 +41,80 @@ void Store4(uint offset, vec4 value)
+ 	arena4[offset >> 2] = value;
+ }
+ 
++// Operands of the kernels that read or write activations and layer gradients. In their 16-bit builds (HALF, names
++// ending in _h16) each operand has a format, 2 bits of FORMATS: 0 fp32, 1 fp16 (activations), 2 bf16 (gradients, whose
++// values are too small for fp16). The offsets of a 16-bit operand are in 16-bit elements. Otherwise they're just the
++// plain accesses.
++#ifdef HALF
++layout(std430, binding = 0) buffer ArenaF16 { float16_t f16Arena[]; };
++layout(std430, binding = 0) buffer ArenaF16x4 { f16vec4 f16Arena4[]; };
++layout(std430, binding = 0) buffer ArenaU16 { uint16_t u16Arena[]; };
++layout(std430, binding = 0) buffer ArenaU16x4 { u16vec4 u16Arena4[]; };
++
++float FromBf16(uint bits) { return uintBitsToFloat(bits << 16); }
++
++uint ToBf16(float value)	// round to nearest, ties to even
++{
++	const uint bits = floatBitsToUint(value);
++
++	return (bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16;
++}
++
++float LoadAs(uint format, uint offset)
++{
++	if (format == 1)
++		return float(f16Arena[offset]);
++
++	if (format == 2)
++		return FromBf16(uint(u16Arena[offset]));
++
++	return arena[offset];
++}
++
++void StoreAs(uint format, uint offset, float value)
++{
++	if (format == 1)
++		f16Arena[offset] = float16_t(value);
++	else if (format == 2)
++		u16Arena[offset] = uint16_t(ToBf16(value));
++	else
++		arena[offset] = value;
++}
++
++vec4 Load4As(uint format, uint offset)
++{
++	if (format == 1)
++		return vec4(f16Arena4[offset >> 2]);
++
++	if (format == 2)
++	{
++		const uvec4 bits = uvec4(u16Arena4[offset >> 2]);
++
++		return vec4(FromBf16(bits.x), FromBf16(bits.y), FromBf16(bits.z), FromBf16(bits.w));
++	}
++
++	return arena4[offset >> 2];
++}
++
++void Store4As(uint format, uint offset, vec4 value)
++{
++	if (format == 1)
++		f16Arena4[offset >> 2] = f16vec4(value);
++	else if (format == 2)
++		u16Arena4[offset >> 2] = u16vec4(uvec4(ToBf16(value.x), ToBf16(value.y), ToBf16(value.z), ToBf16(value.w)));
++	else
++		arena4[offset >> 2] = value;
++}
++#define FORMAT_CONSTANT(id) layout(constant_id = id) const uint FORMATS = 0;
++#define FORMAT(i) ((FORMATS >> (2 * (i))) & 3u)
++#else
++#define LoadAs(format, offset) arena[offset]
++#define StoreAs(format, offset, value) arena[offset] = (value)
++#define Load4As(format, offset) Load4(offset)
++#define Store4As(format, offset, value) Store4(offset, value)
++#define FORMAT_CONSTANT(id)
++#endif
++
+ // The arena's memory read-only and not aliased: for memory a kernel reads but doesn't write (such as weights and
+ // tables), so the compiler can treat those reads as constant for the kernel and needn't keep them in order with its
+ // stores (on AMD, weights every thread reads at the same address then load through the scalar unit; on NVIDIA, the
+diff --git a/gpugrad/shaders/conv_forward.comp b/gpugrad/shaders/conv_forward.comp
+index 019ada3..73a8773 100644
+--- a/gpugrad/shaders/conv_forward.comp
++++ b/gpugrad/shaders/conv_forward.comp
+@@ -12,6 +12,8 @@
+ 
+ #include "common.glsl"
+ 
++FORMAT_CONSTANT(14)
++
+ layout(constant_id = 0) const uint IN = 1;
+ layout(constant_id = 1) const uint OUT = 1;
+ layout(constant_id = 2) const uint K = 1;
+@@ -65,7 +67,7 @@ void main()
+ 	{
+ 		for (uint o = 0; o < OUT; o += 4)
+ 		{
+-			const vec4 v = ACCUMULATE ? Load4(outBase + o) : vec4(0.0);
++			const vec4 v = ACCUMULATE ? Load4As(FORMAT(1), outBase + o) : vec4(0.0);
+ 
+ 			sums[o] = v.x;
+ 			sums[o + 1] = v.y;
+@@ -76,7 +78,7 @@ void main()
+ 	else
+ 	{
+ 		for (uint o = 0; o < OUT; o++)
+-			sums[o] = ACCUMULATE ? arena[outBase + o] : 0.0;
++			sums[o] = ACCUMULATE ? LoadAs(FORMAT(1), outBase + o) : 0.0;
+ 	}
+ 
+ 	// The mix-in first, as if its Dense had written the output and the convolution added to it: the same sums in the
+@@ -87,7 +89,7 @@ void main()
+ 
+ 		for (uint i = 0; i < MIX_IN; i++)
+ 		{
+-			const float m = arena[mixBase + i];
++			const float m = LoadAs(FORMAT(3), mixBase + i);
+ 
+ 			if (VEC_OUT)
+ 			{
+@@ -125,7 +127,7 @@ void main()
+ 		{
+ 			for (uint i = 0; i < IN; i += 4)
+ 			{
+-				const vec4 v = Load4(tap + i);
++				const vec4 v = Load4As(FORMAT(0), tap + i);
+ 
+ 				x[i] = v.x;
+ 				x[i + 1] = v.y;
+@@ -136,7 +138,7 @@ void main()
+ 		else
+ 		{
+ 			for (uint i = 0; i < IN; i++)
+-				x[i] = arena[tap + i];
++				x[i] = LoadAs(FORMAT(0), tap + i);
+ 		}
+ 
+ 		// Input channels outside, so the weights are read in order (the GPU loads runs of them at once)
+@@ -195,7 +197,7 @@ void main()
+ 			{
+ 				for (uint o = 0; o < OUT; o += 4)
+ 				{
+-					const vec4 a = Load4(addBase + o);
++					const vec4 a = Load4As(FORMAT(2), addBase + o);
+ 
+ 					sums[o] += a.x;
+ 					sums[o + 1] += a.y;
+@@ -206,7 +208,7 @@ void main()
+ 			else
+ 			{
+ 				for (uint o = 0; o < OUT; o++)
+-					sums[o] += arena[addBase + o];
++					sums[o] += LoadAs(FORMAT(2), addBase + o);
+ 			}
+ 		}
+ 	}
+@@ -233,7 +235,7 @@ void main()
+ 		{
+ 			for (uint o = 0; o < OUT; o += 4)
+ 			{
+-				const vec4 v = Load4(tailBase + o);
++				const vec4 v = Load4As(FORMAT(4), tailBase + o);
+ 
+ 				tail[o] = v.x + sums[o];
+ 				tail[o + 1] = v.y + sums[o + 1];
+@@ -243,12 +245,12 @@ void main()
+ 		}
+ 
+ 		for (uint o = 0; o < OUT; o += 4)
+-			Store4(outBase + o, vec4(sums[o], sums[o + 1], sums[o + 2], sums[o + 3]));
++			Store4As(FORMAT(1), outBase + o, vec4(sums[o], sums[o + 1], sums[o + 2], sums[o + 3]));
+ 
+ 		if (inTail)
+ 		{
+ 			for (uint o = 0; o < OUT; o += 4)
+-				Store4(tailBase + o, vec4(tail[o], tail[o + 1], tail[o + 2], tail[o + 3]));
++				Store4As(FORMAT(4), tailBase + o, vec4(tail[o], tail[o + 1], tail[o + 2], tail[o + 3]));
+ 		}
+ 	}
+ 	else
+@@ -256,16 +258,16 @@ void main()
+ 		if (inTail)
+ 		{
+ 			for (uint o = 0; o < OUT; o++)
+-				tail[o] = arena[tailBase + o] + sums[o];
++				tail[o] = LoadAs(FORMAT(4), tailBase + o) + sums[o];
+ 		}
+ 
+ 		for (uint o = 0; o < OUT; o++)
+-			arena[outBase + o] = sums[o];
++			StoreAs(FORMAT(1), outBase + o, sums[o]);
+ 
+ 		if (inTail)
+ 		{
+ 			for (uint o = 0; o < OUT; o++)
+-				arena[tailBase + o] = tail[o];
++				StoreAs(FORMAT(4), tailBase + o, tail[o]);
+ 		}
+ 	}
+ }
+diff --git a/gpugrad/shaders/conv_input_grad.comp b/gpugrad/shaders/conv_input_grad.comp
+index 3070b36..abed2df 100644
+--- a/gpugrad/shaders/conv_input_grad.comp
++++ b/gpugrad/shaders/conv_input_grad.comp
+@@ -12,6 +12,8 @@
+ 
+ #include "common.glsl"
+ 
++FORMAT_CONSTANT(10)
++
+ layout(constant_id = 0) const uint IN = 1;
+ layout(constant_id = 1) const uint OUT = 1;
+ layout(constant_id = 2) const uint K = 1;
+@@ -57,7 +59,7 @@ void main()
+ 	{
+ 		for (uint i = 0; i < IN; i += 4)
+ 		{
+-			const vec4 v = ACCUMULATE ? Load4(dInBase + i) : vec4(0.0);
++			const vec4 v = ACCUMULATE ? Load4As(FORMAT(1), dInBase + i) : vec4(0.0);
+ 
+ 			grads[i] = v.x;
+ 			grads[i + 1] = v.y;
+@@ -68,7 +70,7 @@ void main()
+ 	else
+ 	{
+ 		for (uint i = 0; i < IN; i++)
+-			grads[i] = ACCUMULATE ? arena[dInBase + i] : 0.0;
++			grads[i] = ACCUMULATE ? LoadAs(FORMAT(1), dInBase + i) : 0.0;
+ 	}
+ 
+ 	for (uint k = 0; k < K; k++)
+@@ -86,7 +88,7 @@ void main()
+ 		{
+ 			for (uint o = 0; o < OUT; o += 4)
+ 			{
+-				const vec4 v = Load4(dOutBase + o);
++				const vec4 v = Load4As(FORMAT(0), dOutBase + o);
+ 
+ 				dOut[o] = v.x;
+ 				dOut[o + 1] = v.y;
+@@ -97,7 +99,7 @@ void main()
+ 		else
+ 		{
+ 			for (uint o = 0; o < OUT; o++)
+-				dOut[o] = arena[dOutBase + o];
++				dOut[o] = LoadAs(FORMAT(0), dOutBase + o);
+ 		}
+ 
+ 		for (uint i = 0; i < IN; i++)
+@@ -135,7 +137,7 @@ void main()
+ 			{
+ 				for (uint i = 0; i < IN; i += 4)
+ 				{
+-					const vec4 a = Load4(addBase + i);
++					const vec4 a = Load4As(FORMAT(2), addBase + i);
+ 
+ 					grads[i] += a.x;
+ 					grads[i + 1] += a.y;
+@@ -146,7 +148,7 @@ void main()
+ 			else
+ 			{
+ 				for (uint i = 0; i < IN; i++)
+-					grads[i] += arena[addBase + i];
++					grads[i] += LoadAs(FORMAT(2), addBase + i);
+ 			}
+ 		}
+ 	}
+@@ -160,7 +162,7 @@ void main()
+ 		{
+ 			for (uint i = 0; i < IN; i += 4)
+ 			{
+-				const vec4 a = Load4(actBase + i);
++				const vec4 a = Load4As(FORMAT(3), actBase + i);
+ 
+ 				grads[i] = (a.x < 0.0) ? (grads[i] * 0.01) : grads[i];
+ 				grads[i + 1] = (a.y < 0.0) ? (grads[i + 1] * 0.01) : grads[i + 1];
+@@ -171,18 +173,18 @@ void main()
+ 		else
+ 		{
+ 			for (uint i = 0; i < IN; i++)
+-				grads[i] = (arena[actBase + i] < 0.0) ? (grads[i] * 0.01) : grads[i];
++				grads[i] = (LoadAs(FORMAT(3), actBase + i) < 0.0) ? (grads[i] * 0.01) : grads[i];
+ 		}
+ 	}
+ 
+ 	if (VEC_IN)
+ 	{
+ 		for (uint i = 0; i < IN; i += 4)
+-			Store4(dInBase + i, vec4(grads[i], grads[i + 1], grads[i + 2], grads[i + 3]));
++			Store4As(FORMAT(1), dInBase + i, vec4(grads[i], grads[i + 1], grads[i + 2], grads[i + 3]));
+ 	}
+ 	else
+ 	{
+ 		for (uint i = 0; i < IN; i++)
+-			arena[dInBase + i] = grads[i];
++			StoreAs(FORMAT(1), dInBase + i, grads[i]);
+ 	}
+ }
+diff --git a/gpugrad/shaders/conv_weight_grad.comp b/gpugrad/shaders/conv_weight_grad.comp
+index 8f443e2..d463608 100644
+--- a/gpugrad/shaders/conv_weight_grad.comp
++++ b/gpugrad/shaders/conv_weight_grad.comp
+@@ -18,6 +18,8 @@
+ 
+ #include "common.glsl"
+ 
++FORMAT_CONSTANT(7)
++
+ layout(constant_id = 0) const uint IN = 1;
+ layout(constant_id = 1) const uint OUT = 1;
+ layout(constant_id = 2) const uint K = 1;
+@@ -81,10 +83,10 @@ void main()
+ 		float x[IN];
+ 
+ 		for (uint o = 0; o < OUT_TILE; o++)
+-			dOut[o] = arena[dOutBase + t * OUT + outStart + o];
++			dOut[o] = LoadAs(FORMAT(1), dOutBase + t * OUT + outStart + o);
+ 
+ 		for (uint i = 0; i < IN; i++)
+-			x[i] = arena[inBase + (t + k * D) * IN + i];
++			x[i] = LoadAs(FORMAT(0), inBase + (t + k * D) * IN + i);
+ 
+ 		for (uint o = 0; o < OUT_TILE; o++)
+ 		{
+diff --git a/gpugrad/shaders/elementwise.comp b/gpugrad/shaders/elementwise.comp
+index 5d2b2d9..7688a10 100644
+--- a/gpugrad/shaders/elementwise.comp
++++ b/gpugrad/shaders/elementwise.comp
+@@ -8,6 +8,8 @@
+ 
+ #include "common.glsl"
+ 
++FORMAT_CONSTANT(2)
++
+ layout(constant_id = 0) const uint C = 1;
+ layout(constant_id = 1) const uint OP = 0;	// 0 zero, 1 copy, 2 add, 3 scale, 4 copy with a zeroed front
+ 
+@@ -44,17 +46,17 @@ void main()
+ 		if (OP == 0)
+ 			values[c] = 0.0;
+ 		else if (OP == 1)
+-			values[c] = arena[srcBase + c];
++			values[c] = LoadAs(FORMAT(0), srcBase + c);
+ 		else if (OP == 2)
+-			values[c] = arena[dstBase + c] + arena[srcBase + c];
++			values[c] = LoadAs(FORMAT(1), dstBase + c) + LoadAs(FORMAT(0), srcBase + c);
+ 		else if (OP == 3)
+-			values[c] = arena[dstBase + c] * p.scale;
++			values[c] = LoadAs(FORMAT(1), dstBase + c) * p.scale;
+ 		else if (t < p.front)
+ 			values[c] = 0.0;
+ 		else
+-			values[c] = arena[srcBase + c];
++			values[c] = LoadAs(FORMAT(0), srcBase + c);
+ 	}
+ 
+ 	for (uint c = 0; c < C; c++)
+-		arena[dstBase + c] = values[c];
++		StoreAs(FORMAT(1), dstBase + c, values[c]);
+ }
 diff --git a/gpugrad/shaders/mrstft_gradient.comp b/gpugrad/shaders/mrstft_gradient.comp
 new file mode 100644
 index 0000000..04a459d

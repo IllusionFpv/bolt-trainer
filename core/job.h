@@ -119,6 +119,7 @@ struct Job
     std::string waveform = "mse";
     double preEmphasis = 0.85;
     uint32_t seed = 938;
+    bool half = false;    // attivazioni e gradienti di strato a 16 bit
 };
 
 inline Vector Controls(const Json& values, const Json& specs)
@@ -357,6 +358,7 @@ inline Job LoadJob(const fs::path& jobDir, const fs::path& dataDir)
     job.batch = preferences.at("batch_size");
     job.epochs = preferences.at("epochs");
     job.frames = options.at("ny");
+    job.half = options.value("fast_cpu_vulkan_16bit", false);
     job.audioRate = options.at("learning_rate");
     job.hyperRate = options.value("hypernetwork_learning_rate", job.audioRate);
     job.decay = model.at("optimizer").value("weight_decay", 0.0);

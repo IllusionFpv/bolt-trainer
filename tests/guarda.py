@@ -14,6 +14,8 @@ from pathlib import Path
 
 OURS = re.compile(r"^Epoca (\d+)/(\d+): \d+ passi, ([0-9.]+) it/s.*?ESR Full=([0-9.]+) Lite=([0-9.]+)")
 PARANAM = re.compile(r"Epoch (\d+)/(\d+) \|.*?([0-9.]+) it/s \| Validation ESR \| Full=([0-9.e-]+) \| Lite=([0-9.e-]+)")
+# il profilo di pnam_train quando la GPU non fa niente per il Lite
+IDLE_LITE = re.compile(r"Lite: scrittura 0, registrazione 0, invio e attesa 0 \(GPU 0\)")
 MIKE = re.compile(r"^Epoch +(\d+): ([0-9.]+)s .*ESR: ([0-9.]+)")
 
 
@@ -33,6 +35,8 @@ def read(path: Path, epochs):
             lite = channels == "3"
             rows.append(("Lite" if lite else "Full", int(m[1]), epochs, f"{float(m[2]):.2f} s/epoca",
                          None if lite else float(m[3]), float(m[3]) if lite else None))
+    if IDLE_LITE.search(text):  # il Lite non si addestra: la sua ESR non vuol dire niente
+        rows = [("solo Full", r[1], r[2], r[3], r[4], None) for r in rows]
     return rows
 
 

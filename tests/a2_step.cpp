@@ -28,7 +28,7 @@ static void Write(const std::filesystem::path& path, const std::vector<float>& v
 template <int Channels>
 static void Run(gpugrad::GpuDevice& device, size_t batch, size_t frames, const std::filesystem::path& dir)
 {
-    pnam::GpuA2<Channels> a2(device, batch, frames, 0.01f);
+    pnam::GpuA2<Channels> a2(device, batch, frames, 0.01f, std::getenv("PNAM_16BIT") != nullptr);
 
     const auto weights = Read(dir / "weights.f32", a2.NumWeights());
     const auto inputs = Read(dir / "inputs.f32", batch * (frames + pnam::ReceptiveField));

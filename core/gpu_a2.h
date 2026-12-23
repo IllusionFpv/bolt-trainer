@@ -37,13 +37,14 @@ class GpuA2
 
 public:
     // batch finestre di frames campioni d'uscita (l'ingresso di ognuna ha ReceptiveField campioni in più)
-    GpuA2(gpugrad::GpuDevice& device, size_t batch, size_t frames, float headScale) :
+    GpuA2(gpugrad::GpuDevice& device, size_t batch, size_t frames, float headScale, bool half = false) :
         batch(batch),
         frames(frames),
         count(WeightCount()),
         context(device, batch, 2 * count + 4096, ArenaFloats(batch, frames + ReceptiveField))
     {
         model.SetHeadScale(headScale);
+        context.SetHalfMemory(half);    // attivazioni e gradienti di strato a 16 bit
         model.SetTrainingContext(&context);
 
         if (model.GetReceptiveField() != ReceptiveField)

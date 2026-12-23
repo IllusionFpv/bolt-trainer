@@ -72,9 +72,11 @@ public:
         data.values.resize(data.values.size() + job.frames + pnam::ReceptiveField);    // coda per le finestre finali
 
         std::printf("Dati sulla GPU: %.0f MB per rete\n", data.values.size() * sizeof(float) / 1e6);
-        lite = std::make_unique<pnam::GpuA2<3>>(device, job.batch, job.frames, job.headScale[0]);
+        if (job.half)
+            std::printf("Attivazioni fp16, gradienti di strato bf16\n");
+        lite = std::make_unique<pnam::GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half);
         lite->SetData(data.values.data(), data.values.size());
-        full = std::make_unique<pnam::GpuA2<8>>(device, job.batch, job.frames, job.headScale[1]);
+        full = std::make_unique<pnam::GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half);
         full->SetData(data.values.data(), data.values.size());
     }
 

@@ -1,8 +1,12 @@
 """Uscite e gradienti del nostro passo A2 contro il motore Vulkan del ParaNAM Trainer, a parità di pesi.
 
 Col Python del trainer: python compare_engine.py PERCORSO/a2_step.exe
+
+Con PNAM_16BIT=1 nell'ambiente a2_step usa attivazioni fp16 e gradienti bf16: le soglie sono quelle del loro
+arrotondamento (misurato il 2026-12-23: uscite 3,5e-3, gradienti 3,2e-2 con errore casuale, 4e-4 nel passo con MSE).
 """
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -90,7 +94,8 @@ def main(exe: str) -> int:
         print(f"  MRSTFT, contro il riferimento float64: nostra {m:.2e}, ParaNAM {p:.2e}")
         # Il rumore float32 della log-magnitudine va da 2e-4 a 2e-3 secondo il segnale, in tutti e due i motori (misurato
         # il 2026-12-23 su 9 segnali; il percorso senza convergenza spettrale di gpugrad sbaglia quanto quello con)
-        bad = bad or o > 1e-4 or g > 3e-3 or t > 3e-3 or m > 5e-3
+        half = "PNAM_16BIT" in os.environ
+        bad = bad or o > (1e-2 if half else 1e-4) or g > (6e-2 if half else 3e-3) or t > 3e-3 or m > 5e-3
     return int(bad)
 
 

@@ -3,6 +3,7 @@
 // scala della loss fissa (comando GPU riusato) e diversa a ogni passo (comando registrato di nuovo, come tra catture).
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <random>
 #include <vector>
 
@@ -14,7 +15,7 @@ static void Run(gpugrad::GpuDevice& device, size_t steps)
     constexpr size_t Batch = 16, Frames = 8192, Windows = 983;
     constexpr size_t Samples = Windows * Frames + pnam::ReceptiveField;
 
-    pnam::GpuA2<Channels> a2(device, Batch, Frames, 0.01f);
+    pnam::GpuA2<Channels> a2(device, Batch, Frames, 0.01f, std::getenv("PNAM_16BIT") != nullptr);
 
     std::mt19937 rand(123);
     std::normal_distribution<float> noise(0, 0.1f);
