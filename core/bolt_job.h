@@ -1,0 +1,789 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Il job di Bolt (job.json, docs/bolt-formato.md): controllo di tutte le voci, modello del .pnam e pesi iniziali.
+// Una chiave sconosciuta e' un errore; i problemi si raccolgono tutti invece di fermarsi al primo.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <random>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "gpu_a2.h"
+#include "job.h"
+
+namespace pnam
+{
+constexpr int JobVersion = 1;
+
+// Job non valido o non supportato: un problema per riga
+struct JobError : std::runtime_error
+{
+    std::vector<std::string> problems;
+
+    explicit JobError(const std::vector<std::string>& found) : std::runtime_error(Join(found)), problems(found) {}
+
+    static std::string Join(const std::vector<std::string>& lines)
+    {
+        std::string text = "job non valido";
+        for (const std::string& line : lines)
+            text += "\n  - " + line;
+        return text;
+    }
+};
+
+// ---- lettura con controllo
+
+class Checker
+{
+public:
+    std::vector<std::string> problems;
+
+    void Say(const std::string& where, const std::string& what) { problems.push_back(where + ": " + what); }
+
+    // Un oggetto con queste chiavi e nessun'altra
+    bool Keys(const Json& value, const std::string& where, std::initializer_list<const char*> required, std::initializer_list<const char*> optional = {})
+    {
+        if (!value.is_object())
+        {
+            Say(where, "deve essere un oggetto");
+            return false;
+        }
+        bool complete = true;
+        for (const char* key : required)
+            if (!value.contains(key))
+                Say(where, std::string("manca \"") + key + "\""), complete = false;
+        for (const auto& [key, ignored] : value.items())
+        {
+            auto same = [&, name = key](const char* k) { return name == k; };
+            if (std::none_of(required.begin(), required.end(), same) && std::none_of(optional.begin(), optional.end(), same))
+                Say(where, "chiave sconosciuta \"" + key + "\"");
+        }
+        return complete;
+    }
+
+    // Se la chiave manca vale fallback (di quelle obbligatorie si lamenta Keys)
+    double Number(const Json& object, const char* key, const std::string& where, double fallback, double low, double high)
+    {
+        if (!object.contains(key))
+            return fallback;
+        const Json& value = object.at(key);
+        const double number = value.is_number() ? value.get<double>() : NAN;
+        if (!(number >= low && number <= high))
+        {
+            Say(where + "." + key, "deve essere un numero fra " + Short(low) + " e " + Short(high));
+            return fallback;
+        }
+        return number;
+    }
+
+    size_t Whole(const Json& object, const char* key, const std::string& where, size_t fallback, size_t low, size_t high)
+    {
+        const size_t before = problems.size();
+        const double number = Number(object, key, where, (double)fallback, (double)low, (double)high);
+        if (problems.size() == before && number != std::floor(number))
+        {
+            Say(where + "." + key, "deve essere un numero intero");
+            return fallback;
+        }
+        return (size_t)number;
+    }
+
+    bool Flag(const Json& object, const char* key, const std::string& where, bool fallback)
+    {
+        if (!object.contains(key))
+            return fallback;
+        if (!object.at(key).is_boolean())
+        {
+            Say(where + "." + key, "deve essere true o false");
+            return fallback;
+        }
+        return object.at(key).get<bool>();
+    }
+
+    std::string Text(const Json& object, const char* key, const std::string& where, const std::string& fallback,
+        std::initializer_list<const char*> choices = {})
+    {
+        if (!object.contains(key))
+            return fallback;
+        const std::string text = object.at(key).is_string() ? object.at(key).get<std::string>() : "";
+        if (text.empty())
+            Say(where + "." + key, "deve essere un testo non vuoto");
+        else if (choices.size() && std::none_of(choices.begin(), choices.end(), [&](const char* c) { return text == c; }))
+        {
+            std::string list;
+            for (const char* choice : choices)
+                list += std::string(list.empty() ? "" : ", ") + choice;
+            Say(where + "." + key, "\"" + text + "\" non supportato (" + list + ")");
+        }
+        else
+            return text;
+        return fallback;
+    }
+
+    static std::string Short(double value)
+    {
+        char text[32];
+        std::snprintf(text, sizeof text, "%g", value);
+        return text;
+    }
+};
+
+// ---- modello
+
+// La forma dell'A2 (la stessa di core/a2.h)
+inline constexpr int A2Sizes[23] = { 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6 };
+inline constexpr int A2Steps[23] = { 1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239 };
+inline constexpr size_t A2Head = 16;
+inline constexpr size_t A2Channels[2] = { 3, 8 };    // Lite, Full
+
+// Un tensore della rete di base, nell'ordine del .nam
+struct Tensor
+{
+    std::string name;
+    size_t out = 0, rest = 0;    // rest = 1 per i bias
+    size_t fanIn = 0;            // ingressi di ogni uscita, per i pesi iniziali
+    bool bias = false;
+};
+
+inline std::vector<Tensor> A2Tensors(size_t channels)
+{
+    const std::string array = "_layer_arrays.0.";
+    std::vector<Tensor> tensors = { { array + "_rechannel.weight", channels, 1, 1, false } };
+    for (size_t l = 0; l < 23; l++)
+    {
+        const std::string layer = array + "_layers." + std::to_string(l) + ".";
+        const size_t fan = channels * A2Sizes[l];
+        tensors.push_back({ layer + "_conv.weight", channels, fan, fan, false });
+        tensors.push_back({ layer + "_conv.bias", channels, 1, fan, true });
+        tensors.push_back({ layer + "_input_mixer.weight", channels, 1, 1, false });
+        tensors.push_back({ layer + "_layer1x1.weight", channels, channels, channels, false });
+        tensors.push_back({ layer + "_layer1x1.bias", channels, 1, channels, true });
+    }
+    tensors.push_back({ array + "_head_rechannel.weight", 1, channels * A2Head, channels * A2Head, false });
+    tensors.push_back({ array + "_head_rechannel.bias", 1, 1, channels * A2Head, true });
+    return tensors;
+}
+
+struct Hypernetwork
+{
+    std::vector<size_t> hidden;
+    size_t rank = 4;
+    std::string activation = "LeakyReLU";
+    bool dilated = false;    // modula anche le convoluzioni dilatate
+};
+
+struct Model
+{
+    Json payload;    // il .pnam coi pesi iniziali
+    Json shapes;     // tensori dell'ipernetwork di ogni rete, come nel template di ParaNAM
+};
+
+// Numeri uguali su ogni compilatore: le distribuzioni della libreria standard non lo sono
+class Random
+{
+public:
+    explicit Random(uint32_t seed) : engine(seed) {}
+
+    double Unit() { return (engine() >> 5) / 134217728.0; }    // [0, 1), 27 bit
+    float Uniform(double bound) { return (float)(bound * (2 * Unit() - 1)); }
+    float Normal(double deviation)
+    {
+        const double radius = std::sqrt(-2 * std::log(1 - Unit()));
+        return (float)(deviation * radius * std::cos(6.283185307179586 * Unit()));
+    }
+
+private:
+    std::mt19937 engine;
+};
+
+// Le manopole come stanno nel .pnam
+inline Json ExportControls(const Json& controls)
+{
+    Json params = Json::array();
+    for (const Json& control : controls)
+    {
+        Json p = { { "name", control.at("name") }, { "avoid_zero", false }, { "step", nullptr } };
+        if (control.at("type") == "switch")
+        {
+            const Json& positions = control.at("positions");
+            const Json& start = control.at("default");
+            p["type"] = "switch";
+            p["min"] = 0;
+            p["max"] = positions.size() - 1;
+            p["default"] = start.is_string() ? (size_t)(std::find(positions.begin(), positions.end(), start) - positions.begin())
+                                             : start.get<size_t>();
+            p["options"] = Json::array();
+            for (size_t i = 0; i < positions.size(); i++)
+                p["options"].push_back({ { "name", positions[i] }, { "value", i }, { "index_sw", i } });
+        }
+        else
+        {
+            p["type"] = "continuous";
+            for (const char* key : { "min", "max", "default" })
+                p[key] = control.at(key).get<double>();
+            if (control.contains("step") && !control.at("step").is_null())
+                p["step"] = control.at("step").get<double>();
+            p["enum_names"] = nullptr;
+        }
+        if (control.contains("index"))
+            p["index"] = control.at("index");
+        params.push_back(std::move(p));
+    }
+    return params;
+}
+
+// Struttura e pesi iniziali. Regole di ParaNAM: base e strati nascosti uniformi in +-1/sqrt(ingressi) (come PyTorch), ultimo
+// strato dell'ipernetwork a zero, ancora normale (0,01) su metà dei componenti a basso rango, così il prodotto parte da zero
+// ma il gradiente arriva a entrambi i fattori.
+inline Model BuildModel(const Json& controls, const Json& metadata, const Hypernetwork& hyper, double headScale, int sampleRate, uint32_t seed)
+{
+    const Json params = ExportControls(controls);
+    Json config = { { "hidden_sizes", hyper.hidden }, { "activation", hyper.activation }, { "mode", "low_rank" }, { "rank", hyper.rank },
+        { "selector", Json::object() } };
+    if (!hyper.dilated)
+        config["selector"]["exclude_suffixes"] = { "_conv.weight" };
+
+    size_t inputs = 0;
+    for (const Json& p : params)
+        inputs += p.at("type") == "switch" ? p.at("options").size() : 1;
+
+    Random random(seed);
+    Json submodels = Json::array(), shapes = Json::array(), weights = Json::array();
+    for (size_t side = 0; side < 2; side++)
+    {
+        const size_t channels = A2Channels[side], offset = weights.size();
+        Json map = Json::array();
+        Vector anchor;
+        size_t at = 0;
+
+        for (const Tensor& tensor : A2Tensors(channels))
+        {
+            const size_t count = tensor.out * tensor.rest;
+            for (size_t i = 0; i < count; i++)
+                weights.push_back(random.Uniform(1 / std::sqrt((double)tensor.fanIn)));
+
+            const bool convolution = tensor.name.ends_with("_conv.weight");
+            if (!convolution || hyper.dilated)
+            {
+                Json target = { { "name", tensor.name }, { "mode", "full" }, { "numel", count }, { "export_offset", at } };
+                if (tensor.out > 1 && tensor.rest > 1)
+                {
+                    const size_t rank = std::min({ hyper.rank, tensor.out, tensor.rest }), start = anchor.size();
+                    target["mode"] = "low_rank";
+                    target["rank"] = rank;
+                    target["out_features"] = tensor.out;
+                    target["rest_features"] = tensor.rest;
+                    anchor.resize(start + rank * (tensor.out + tensor.rest), 0.0f);
+                    float* u = anchor.data() + start;          // out x rank
+                    float* v = u + tensor.out * rank;          // rank x rest
+                    for (size_t r = 0; r < rank; r++)
+                        for (size_t i = 0; i < (r % 2 ? tensor.rest : tensor.out); i++)
+                            (r % 2 ? v[r * tensor.rest + i] : u[i * rank + r]) = random.Normal(0.01);
+                }
+                else
+                    anchor.resize(anchor.size() + count, 0.0f);
+                map.push_back(std::move(target));
+            }
+            at += count;
+        }
+        weights.push_back((float)headScale);
+        const size_t base = at + 1;
+
+        std::vector<size_t> widths = { inputs };
+        widths.insert(widths.end(), hyper.hidden.begin(), hyper.hidden.end());
+        widths.push_back(anchor.size());
+        Json tensors = Json::array();
+        for (size_t i = 0; i + 1 < widths.size(); i++)
+        {
+            const double bound = i + 2 == widths.size() ? 0.0 : 1 / std::sqrt((double)widths[i]);
+            for (size_t n = 0; n < widths[i + 1] * (widths[i] + 1); n++)
+                weights.push_back(bound == 0 ? 0.0f : random.Uniform(bound));
+            tensors.push_back({ widths[i + 1], widths[i] });
+            tensors.push_back(Json::array({ widths[i + 1] }));
+        }
+        for (float value : anchor)
+            weights.push_back(value);
+        shapes.push_back(std::move(tensors));
+
+        const Json off = { { "active", false }, { "shift", true }, { "groups", 1 } };
+        Json layer = { { "input_size", 1 }, { "condition_size", 1 },
+            { "head", { { "out_channels", 1 }, { "kernel_size", A2Head }, { "bias", true } } }, { "channels", channels }, { "bottleneck", channels },
+            { "kernel_sizes", A2Sizes }, { "dilations", A2Steps },
+            { "activation", std::vector<Json>(23, { { "type", "LeakyReLU" }, { "negative_slope", 0.01 } }) },
+            { "head1x1", { { "active", false }, { "out_channels", 1 }, { "groups", 1 } } }, { "layer1x1", { { "active", true }, { "groups", 1 } } },
+            { "groups_input", 1 }, { "groups_input_mixin", 1 }, { "gating_mode", std::vector<std::string>(23, "none") },
+            { "secondary_activation", std::vector<Json>(23) }, { "slimmable", nullptr } };
+        for (const char* film : { "conv_pre_film", "conv_post_film", "input_mixin_pre_film", "input_mixin_post_film", "activation_pre_film",
+                 "activation_post_film", "layer1x1_post_film", "head1x1_post_film" })
+            layer[film] = off;
+        Json full = config;
+        full["delta_map"] = std::move(map);
+        submodels.push_back({ { "name", side ? "full" : "lite" }, { "max_value", side ? 1.0 : 0.5 }, { "architecture", "HyperWaveNet" },
+            { "config", { { "layers", Json::array({ std::move(layer) }) }, { "head", nullptr }, { "head_scale", headScale },
+                { "hypernet", std::move(full) }, { "params", params } } },
+            { "weight_offset", offset }, { "weight_count", weights.size() - offset }, { "base_weight_count", base } });
+    }
+
+    Model model;
+    model.shapes = std::move(shapes);
+    model.payload = { { "version", "1.0.0" }, { "sample_rate", sampleRate }, { "metadata", metadata },
+        { "architecture", "ParametricSlimmableContainer" }, { "weights", std::move(weights) },
+        { "config", { { "size", "full" }, { "head_scale", headScale }, { "hypernet", std::move(config) }, { "submodels", std::move(submodels) },
+            { "params", params } } } };
+    return model;
+}
+
+// ---- job.json
+
+inline uint64_t Fingerprint(const Json& value)
+{
+    uint64_t hash = 14695981039346656037ull;    // FNV-1a
+    for (const unsigned char c : value.dump())
+        hash = (hash ^ c) * 1099511628211ull;
+    return hash ? hash : 1;
+}
+
+// La cartella del job, o il file job.json
+inline bool IsBoltJob(const fs::path& path)
+{
+    return fs::is_regular_file(path) || fs::exists(path / "job.json");
+}
+
+inline fs::path JobDir(const fs::path& path)
+{
+    return fs::is_regular_file(path) ? fs::absolute(path).parent_path() : path;
+}
+
+class BoltJobReader
+{
+public:
+    // read = false: solo il controllo (dei WAV di addestramento guarda l'intestazione, non i campioni)
+    static Job Load(const fs::path& path, const fs::path& dataDir, bool read)
+    {
+        BoltJobReader reader(path, dataDir);
+        reader.Parse(read);
+        if (!reader.check.problems.empty())
+            throw JobError(reader.check.problems);
+        return std::move(reader.job);
+    }
+
+private:
+    BoltJobReader(const fs::path& path, const fs::path& dataDir) :
+        file(fs::is_regular_file(path) ? path : path / "job.json"), folder(dataDir)
+    {
+    }
+
+    void Parse(bool read)
+    {
+        Json root;
+        try
+        {
+            root = ReadJson(file);
+        }
+        catch (const std::exception& e)
+        {
+            check.Say("job.json", e.what());
+            return;
+        }
+        if (!root.is_object() || root.value("format", Json()) != "bolt-job")
+        {
+            check.Say("format", "deve essere \"bolt-job\"");
+            return;
+        }
+        if (root.value("version", Json()) != JobVersion)
+        {
+            check.Say("version", "questo Bolt legge la versione " + std::to_string(JobVersion));
+            return;
+        }
+        job.native = true;
+        if (!check.Keys(root, "job", { "format", "version", "model", "controls", "data", "training" }, { "metadata" }))
+            return;
+
+        ReadTraining(root.at("training"));
+        ReadControls(root.at("controls"));
+        ReadModel(root.at("model"));
+        job.metadata = root.value("metadata", Json::object());
+        if (!job.metadata.is_object())
+            check.Say("metadata", "deve essere un oggetto");
+
+        const bool sound = check.problems.empty();    // senza manopole giuste le catture darebbero solo errori doppi
+        if (sound)
+            Assemble(root);
+        ReadData(root.at("data"), root.at("controls"), read && sound, sound);
+        if (read && check.problems.empty())
+            WeighCaptures(job);
+    }
+
+    void ReadModel(const Json& model)
+    {
+        if (!check.Keys(model, "model", { "type", "widths", "hypernetwork" }, { "head_scale" }))
+            return;
+        check.Text(model, "type", "model", "hyper-a2", { "hyper-a2" });
+        headScale = check.Number(model, "head_scale", "model", 0.01, 1e-6, 1000);
+
+        std::set<std::string> widths;
+        if (model.at("widths").is_array())
+            for (const Json& width : model.at("widths"))
+                widths.insert(width.is_string() ? width.get<std::string>() : "?");
+        job.active[0] = widths.count("lite") != 0;
+        job.active[1] = widths.count("full") != 0;
+        if (widths.empty() || widths.size() != (size_t)job.active[0] + job.active[1])
+            check.Say("model.widths", "lista con \"lite\", \"full\" o tutte e due");
+
+        const Json& h = model.at("hypernetwork");
+        if (!check.Keys(h, "model.hypernetwork", { "hidden", "rank" }, { "activation", "dilated_convolutions" }))
+            return;
+        hyper.rank = check.Whole(h, "rank", "model.hypernetwork", 4, 1, 64);
+        hyper.activation = check.Text(h, "activation", "model.hypernetwork", "LeakyReLU", { "LeakyReLU", "ReLU" });
+        hyper.dilated = check.Flag(h, "dilated_convolutions", "model.hypernetwork", false);
+        bool good = h.at("hidden").is_array();
+        if (good)
+            for (const Json& width : h.at("hidden"))
+                if (width.is_number_integer() && width.get<int64_t>() >= 1 && width.get<int64_t>() <= 4096)
+                    hyper.hidden.push_back(width.get<size_t>());
+                else
+                    good = false;
+        if (!good)
+            check.Say("model.hypernetwork.hidden", "lista di larghezze (numeri interi da 1 a 4096)");
+    }
+
+    void ReadControls(const Json& controls)
+    {
+        if (!controls.is_array() || controls.empty())
+        {
+            check.Say("controls", "lista con almeno una manopola");
+            return;
+        }
+        std::set<std::string> names;
+        for (size_t i = 0; i < controls.size(); i++)
+        {
+            const Json& control = controls[i];
+            std::string where = "controls[" + std::to_string(i) + "]";
+            const std::string type = control.is_object() ? check.Text(control, "type", where, "", { "knob", "switch" }) : "";
+            const bool isSwitch = type == "switch";
+            if (type.empty() && control.is_object() && control.contains("type"))
+                continue;
+            if (!(isSwitch ? check.Keys(control, where, { "name", "type", "positions", "default" }, { "index" })
+                           : check.Keys(control, where, { "name", "type", "min", "max", "default" }, { "step", "index" })))
+                continue;
+            const std::string name = check.Text(control, "name", where, "");
+            if (!name.empty() && !names.insert(name).second)
+                check.Say(where, "nome doppio \"" + name + "\"");
+            if (!name.empty())
+                where += " (" + name + ")";
+            if (control.contains("index"))
+                check.Whole(control, "index", where, 0, 0, 1000);
+
+            if (isSwitch)
+            {
+                std::set<std::string> positions;
+                if (control.at("positions").is_array())
+                    for (const Json& position : control.at("positions"))
+                        if (position.is_string())
+                            positions.insert(position.get<std::string>());
+                if (positions.size() < 2 || positions.size() != control.at("positions").size())
+                    check.Say(where + ".positions", "almeno due nomi diversi");
+                else
+                    Position(control.at("default"), control, where + ".default");
+                continue;
+            }
+            const double low = check.Number(control, "min", where, 0, -1e9, 1e9), high = check.Number(control, "max", where, 1, -1e9, 1e9);
+            if (!(low < high))
+                check.Say(where, "min deve essere minore di max");
+            else
+                check.Number(control, "default", where, low, low, high);
+            if (control.contains("step") && !control.at("step").is_null())
+                check.Number(control, "step", where, 1, 1e-9, 1e9);
+        }
+    }
+
+    // Nome o numero di una posizione dell'interruttore
+    void Position(const Json& value, const Json& control, const std::string& where)
+    {
+        const Json& positions = control.at("positions");
+        const bool good = value.is_string() ? std::find(positions.begin(), positions.end(), value) != positions.end()
+            : value.is_number() && value.get<double>() == std::floor(value.get<double>()) && value.get<double>() >= 0
+                && value.get<double>() < (double)positions.size();
+        if (!good)
+            check.Say(where, value.dump() + " non e' una posizione dell'interruttore");
+    }
+
+    void ReadTraining(const Json& t)
+    {
+        if (!check.Keys(t, "training", { "epochs", "batch", "window", "network_rate", "hypernetwork_rate", "loss" },
+                { "seed", "half_precision", "weight_decay", "clip", "initial_weights" }))
+            return;
+        job.epochs = check.Whole(t, "epochs", "training", 1, 1, 1000000);
+        job.batch = check.Whole(t, "batch", "training", 16, 1, 1024);
+        job.frames = check.Whole(t, "window", "training", 8192, 64, 1 << 20);
+        job.seed = (uint32_t)check.Whole(t, "seed", "training", 938, 0, UINT32_MAX);
+        job.half = check.Flag(t, "half_precision", "training", false);
+        job.decay = check.Number(t, "weight_decay", "training", 0, 0, 1);
+        if (t.contains("clip") && !t.at("clip").is_null())
+            job.clip = check.Number(t, "clip", "training", 0, 1e-9, 1e9);
+        if (t.contains("initial_weights"))
+            initialWeights = check.Text(t, "initial_weights", "training", "");
+
+        auto rate = [&](const char* key, double& start, double& gamma, double& every)
+            {
+                const std::string where = std::string("training.") + key;
+                if (!check.Keys(t.at(key), where, { "start" }, { "factor", "every" }))
+                    return;
+                start = check.Number(t.at(key), "start", where, 0, 0, 1);
+                gamma = check.Number(t.at(key), "factor", where, 1, 0, 1);
+                every = check.Number(t.at(key), "every", where, 1, 1e-6, 1e12);
+            };
+        rate("network_rate", job.audioRate, job.audioGamma, job.audioStepSize);
+        rate("hypernetwork_rate", job.hyperRate, job.hyperGamma, job.hyperStepSize);
+
+        const Json& loss = t.at("loss");
+        const std::string where = "training.loss";
+        const std::string waveform = loss.is_object() ? check.Text(loss, "waveform", where, "", { "mse", "dual_file_esr" }) : "";
+        if (waveform.empty() && loss.is_object() && loss.contains("waveform"))
+            return;
+        const bool dual = waveform == "dual_file_esr";
+        if (!(dual ? check.Keys(loss, where, { "waveform", "spectral_weight", "pre_emphasis", "raw_weight", "floor_db", "scale" },
+                         { "level_exponent", "mute_reference_level" })
+                   : check.Keys(loss, where, { "waveform", "spectral_weight" }, { "level_exponent", "mute_reference_level" })))
+            return;
+        job.waveform = waveform;
+        job.mrstftWeight = check.Number(loss, "spectral_weight", where, 0, 0, 1e6);
+        if (job.mrstftWeight > 0 && job.frames <= 1024)
+            check.Say("training.window", "con la loss spettrale servono piu' di 1024 campioni");
+        job.preEmphasis = check.Number(loss, "pre_emphasis", where, job.preEmphasis, 0, 1);
+        job.rawWeight = check.Number(loss, "raw_weight", where, 1, 0, 1e6);
+        job.floorDb = check.Number(loss, "floor_db", where, 30, 0, 300);
+        job.lossScale = check.Number(loss, "scale", where, 1, 1e-12, 1e12);
+        job.levelExponent = check.Number(loss, "level_exponent", where, 0, 0, 10);
+        job.muteReference = check.Flag(loss, "mute_reference_level", where, false);
+        job.advanced = t;
+    }
+
+    // Modello, pesi e impronte, a voci controllate
+    void Assemble(const Json& root)
+    {
+        const Json& data = root.at("data");
+        job.sampleRate = data.is_object() && data.contains("sample_rate")
+            ? (int)check.Whole(data, "sample_rate", "data", 48000, 8000, 384000) : 48000;
+        Model model = BuildModel(root.at("controls"), job.metadata, hyper, headScale, job.sampleRate, job.seed);
+
+        if (!initialWeights.empty())
+        {
+            const fs::path path = JobDir(file) / fs::u8path(initialWeights);
+            std::ifstream in(path, std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            Json& weights = model.payload["weights"];
+            if (bytes.size() != weights.size() * sizeof(float))
+                check.Say("training.initial_weights", path.string() + ": servono " + std::to_string(weights.size()) + " float32");
+            else
+            {
+                Vector values(weights.size());
+                std::memcpy(values.data(), bytes.data(), bytes.size());
+                weights = values;
+            }
+        }
+        for (size_t side = 0; side < 2; side++)
+            job.branches[side] = LoadBranch(model.payload, side, model.shapes, job.headScale[side]);
+        job.shapes = std::move(model.shapes);
+        job.payload = std::move(model.payload);
+
+        // Quello che la ripresa non puo' cambiare: la rete coi suoi ingressi, scritta sempre allo stesso modo
+        Json network = job.payload.at("config");
+        for (Json& p : network["params"])
+            p.erase("index"), p.erase("step"), p.erase("default");
+        network.erase("submodels");
+        network["widths"] = { job.active[0], job.active[1] };
+        network["sample_rate"] = job.sampleRate;
+        job.signature = Fingerprint(network);
+    }
+
+    void ReadData(const Json& data, const Json& controls, bool read, bool sound)
+    {
+        if (!check.Keys(data, "data", { "folder", "input", "train", "validation" }, { "sample_rate", "train_range", "validation_range" }))
+            return;
+        const std::string named = check.Text(data, "folder", "data", "."), input = check.Text(data, "input", "data", "");
+        if (folder.empty())
+            folder = JobDir(file) / fs::u8path(named);    // un percorso assoluto resta tale
+        if (!fs::is_directory(folder))
+        {
+            check.Say("data.folder", "cartella non trovata: " + folder.string());
+            sound = false;
+        }
+
+        Json seen = Json::array();
+        size_t useful = 0;
+        for (const bool training : { true, false })
+        {
+            const std::string split = training ? "train" : "validation";
+            const Json common = Range(data, (split + "_range").c_str(), "data");
+            const Json& rows = data.at(split);
+            if (!rows.is_array() || rows.empty())
+            {
+                check.Say("data." + split, "lista con almeno una cattura");
+                continue;
+            }
+            for (size_t i = 0; i < rows.size(); i++)
+            {
+                const Json& item = rows[i];
+                const std::string where = "data." + split + "[" + std::to_string(i) + "]";
+                if (!(training ? check.Keys(item, where, { "file", "controls" }, { "input", "range", "delay", "input_gain_db", "output_scale", "mute" })
+                               : check.Keys(item, where, { "file", "controls" }, { "input", "range", "delay", "input_gain_db", "output_scale" })))
+                    continue;
+                const size_t before = check.problems.size();
+                Json row = item.contains("range") ? Range(item, "range", where) : common;
+                const std::string y = check.Text(item, "file", where, ""), x = check.Text(item, "input", where, input);
+                row["x_path"] = Utf8Path(folder / fs::u8path(x));
+                row["y_path"] = Utf8Path(folder / fs::u8path(y));
+                row["params"] = item.at("controls");
+                row["input_gain"] = check.Number(item, "input_gain_db", where, 0, -200, 200);
+                row["y_scale"] = check.Number(item, "output_scale", where, 1, -1e6, 1e6);
+                row["delay"] = check.Number(item, "delay", where, 0, -1e6, 1e6);
+                if (row["delay"].get<double>() != std::floor(row["delay"].get<double>()))
+                    check.Say(where + ".delay", "deve essere un numero intero di campioni");
+                const bool mute = check.Flag(item, "mute", where, false);
+                if (sound)
+                    Settings(item.at("controls"), controls, where);
+                if (!sound || check.problems.size() != before)
+                    continue;
+                try
+                {
+                    useful += Add(row, training, mute, read, where);
+                }
+                catch (const std::exception& e)
+                {
+                    check.Say(where, e.what());
+                }
+                if (!training)
+                {
+                    Json entry = item;
+                    entry["input"] = x;
+                    entry["bounds"] = { row["start_seconds"], row["stop_seconds"] };
+                    seen.push_back(std::move(entry));
+                }
+            }
+        }
+        if (check.problems.empty() && useful == 0)
+            check.Say("data.validation", "tutte mute: nessun ESR da misurare, e senza ESR non si sceglie nessun modello");
+        job.validationSignature = Fingerprint(seen);
+    }
+
+    // Controlla una cattura e, se read, la carica. Torna 1 per una validazione che suona
+    size_t Add(const Json& row, bool training, bool mute, bool read, const std::string& where)
+    {
+        const WavInfo x = ProbeWav(fs::u8path(row.at("x_path").get<std::string>())), y = ProbeWav(fs::u8path(row.at("y_path").get<std::string>()));
+        const size_t before = check.problems.size();
+        for (const WavInfo* info : { &x, &y })
+        {
+            const std::string which = info == &x ? "ingresso: " : "cattura: ";
+            if (!info->Readable())
+                check.Say(where, which + "serve un WAV mono a 16, 24, 32 bit o float 32");
+            if (info->rate != (uint32_t)job.sampleRate)
+                check.Say(where, which + std::to_string(info->rate) + " Hz invece di " + std::to_string(job.sampleRate));
+        }
+        if (x.frames != y.frames)
+            check.Say(where, "ingresso e cattura di lunghezza diversa (" + std::to_string(x.frames) + " e " + std::to_string(y.frames) + " campioni)");
+        if (check.problems.size() != before)
+            return 0;
+
+        const auto [start, stop] = Bounds(row, (long long)x.frames, job.sampleRate);
+        const long long length = stop - start - std::llabs((long long)row.at("delay").get<double>());
+        if (training)
+        {
+            const long long windows = std::max<long long>(0, length - (long long)ReceptiveField) / (long long)job.frames;
+            if (windows < (long long)job.batch)
+            {
+                check.Say(where, "troppo corta: " + std::to_string(windows) + " finestre, meno di un batch (" + std::to_string(job.batch)
+                    + "), non verrebbe mai usata");
+                return 0;
+            }
+        }
+        else if (length <= (long long)ReceptiveField)
+        {
+            check.Say(where, "piu' corta del campo ricettivo (" + std::to_string(ReceptiveField) + " campioni)");
+            return 0;
+        }
+        if (training && !read)
+            return 0;
+
+        Capture capture = LoadCapture(row, job.payload.at("config").at("params"), job.sampleRate, {});
+        capture.synthetic = mute;
+        if (training)
+        {
+            job.train.push_back(std::move(capture));
+            return 0;
+        }
+        const bool sounds = std::any_of(capture.target.begin() + ReceptiveField, capture.target.end(), [](float v) { return v != 0; });
+        job.validation.push_back(std::move(capture));
+        return sounds ? 1 : 0;
+    }
+
+    Json Range(const Json& object, const char* key, const std::string& where)
+    {
+        Json row = { { "start_seconds", nullptr }, { "stop_seconds", nullptr } };
+        if (!object.contains(key))
+            return row;
+        const Json& range = object.at(key);
+        auto good = [](const Json& v) { return v.is_null() || (v.is_number() && std::isfinite(v.get<double>())); };
+        if (!range.is_array() || range.size() != 2 || !good(range[0]) || !good(range[1]))
+            check.Say(where + "." + key, "due valori in secondi [inizio, fine], o null");
+        else
+            row["start_seconds"] = range[0], row["stop_seconds"] = range[1];
+        return row;
+    }
+
+    // Una posizione delle manopole: tutte, nessuna in piu', dentro le corse
+    void Settings(const Json& values, const Json& controls, const std::string& where)
+    {
+        if (!values.is_object())
+        {
+            check.Say(where + ".controls", "deve essere un oggetto");
+            return;
+        }
+        size_t known = 0;
+        for (const Json& control : controls)
+        {
+            const std::string name = control.at("name");
+            if (!values.contains(name))
+            {
+                check.Say(where + ".controls", "manca \"" + name + "\"");
+                continue;
+            }
+            known++;
+            if (control.at("type") == "switch")
+                Position(values.at(name), control, where + ".controls." + name);
+            else
+                check.Number(values, name.c_str(), where + ".controls", 0, control.at("min"), control.at("max"));
+        }
+        if (known != values.size())
+            for (const auto& [name, value] : values.items())
+                if (std::none_of(controls.begin(), controls.end(), [&, n = name](const Json& c) { return c.at("name") == n; }))
+                    check.Say(where + ".controls", "manopola sconosciuta \"" + name + "\"");
+    }
+
+    static std::string Utf8Path(const fs::path& path)
+    {
+        const std::u8string text = path.u8string();
+        return std::string(text.begin(), text.end());
+    }
+
+    fs::path file, folder;
+    Checker check;
+    Hypernetwork hyper;
+    double headScale = 0.01;
+    std::string initialWeights;
+    Job job;
+};
+
+// Il job in una cartella: di Bolt se c'e' job.json, altrimenti del ParaNAM Trainer
+inline Job LoadJob(const fs::path& path, const fs::path& dataDir)
+{
+    return IsBoltJob(path) ? BoltJobReader::Load(path, dataDir, true) : LoadParanamJob(path, dataDir);
+}
+}

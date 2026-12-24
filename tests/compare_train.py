@@ -1,8 +1,8 @@
-"""Passi di addestramento di pnam_train contro il worker nativo del ParaNAM Trainer, sugli stessi batch del job vero.
+"""Passi di addestramento di bolt contro il worker nativo del ParaNAM Trainer, sugli stessi batch del job vero.
 
 Confronta i gradienti dei parametri al primo passo e i parametri dopo tutti i passi (loss, ipernetwork, Adam e
 andamento del passo). Col Python del trainer:
-  python compare_train.py PERCORSO/pnam_train.exe JOB DATI
+  python compare_train.py PERCORSO/bolt.exe JOB DATI
 """
 
 import json
@@ -55,7 +55,7 @@ def main(exe: str, job: str, data_dir: str) -> int:
     rng = np.random.default_rng(7)
     picks = [int(i) for i in rng.choice(len(spec["data"]["train"]), STEPS - 1, replace=static)]
     picks.append(min(synthetic) if synthetic else 0)  # anche una muta sintetica, se c'è
-    # catture già viste, con altre finestre: pnam_train riusa i comandi registrati per la cattura
+    # catture già viste, con altre finestre: bolt riusa i comandi registrati per la cattura
     picks += [picks[0], picks[-1], picks[1], picks[0]]
     batches = []
     for index in picks:

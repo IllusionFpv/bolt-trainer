@@ -1,4 +1,4 @@
-"""Un job statico per il worker nativo del ParaNAM Trainer (e per pnam_train), da una coppia di WAV, con la ricetta
+"""Un job statico per il worker nativo del ParaNAM Trainer (e per bolt), da una coppia di WAV, con la ricetta
 dell'app per gli statici: A2 packed, uscita a -18 dBFS, MSE + MRSTFT, Adam 0,004, passo x0,994 per epoca, seme 0.
 
 Col Python del trainer: python make_static_job.py INGRESSO.wav USCITA.wav CARTELLA [--epoche 100]

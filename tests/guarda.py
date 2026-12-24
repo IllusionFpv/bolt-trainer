@@ -1,4 +1,4 @@
-"""Guarda dal vivo i log di un confronto tra trainer (pnam_train, worker di ParaNAM, nam-cpu-trainer).
+"""Guarda dal vivo i log di un confronto tra trainer (bolt, worker di ParaNAM, nam-cpu-trainer).
 
   python guarda.py NOME=FILE.log [NOME=FILE.log ...] [--epoche N] [--una-volta]
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 OURS = re.compile(r"^Epoca (\d+)/(\d+): \d+ passi, ([0-9.]+) it/s.*?ESR Full=([0-9.]+|-) Lite=([0-9.]+|-)")
 PARANAM = re.compile(r"Epoch (\d+)/(\d+) \|.*?([0-9.]+) it/s \| Validation ESR \| Full=([0-9.e-]+) \| Lite=([0-9.e-]+)")
-# il profilo di pnam_train quando la GPU non fa niente per il Lite
+# il profilo di bolt quando la GPU non fa niente per il Lite
 IDLE_LITE = re.compile(r"Lite: scrittura 0, registrazione 0, invio e attesa 0 \(GPU 0\)")
 MIKE = re.compile(r"^Epoch +(\d+): ([0-9.]+)s .*ESR: ([0-9.]+)")
 

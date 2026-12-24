@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// pnam_train JOB [--dati DIR] [--epochs N]     addestra il job (spec.json + fast-cpu-template.json). Scrive in JOB:
-//                                              member-0/model_parametric.pnam (il migliore) e pnam-resume.bin (a fine
-//                                              epoca); se il checkpoint c'e' gia', riprende da li'. Avanzamento in
-//                                              progress.json; command.json {"action": "pause"|"stop"} lo ferma (control.h)
-// pnam_train JOB [--dati DIR] --check DIR      esegue i passi di DIR/batches.txt e scrive grad1.f32 e params.f32
-//                                              (confronto col worker del ParaNAM Trainer: tests/compare_train.py)
-// pnam_train JOB [--dati DIR] --misura FILE    loudness e gain di un .pnam dello stesso job (tests/compare_export.py)
+// bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2]
+//       addestra il job (job.json, docs/bolt-formato.md). Scrive accanto: model.pnam (il migliore) e checkpoint.bin (a fine
+//       epoca); se il checkpoint c'e' gia', riprende da li'. Avanzamento in progress.json; command.json
+//       {"action": "pause"|"stop"} lo ferma (control.h)
+// bolt check JOB [--data DIR] [--json]    il job si puo' addestrare? Tutti i problemi trovati; non usa la scheda
+// bolt watch JOB                          segue un addestramento in corso, anche di un altro processo
+// bolt --version
+// Uscita: 0 finito, in pausa o fermato; 1 errore; 2 comando sbagliato; 3 job non valido.
+//
+// JOB e' la cartella (o il file job.json). Vale anche per il job del ParaNAM Trainer (spec.json + fast-cpu-template.json): li'
+// i file restano member-0/model_parametric.pnam, pnam-resume.bin e resume-0.json. Forma di prima, senza comando, ancora letta:
+// bolt JOB [--dati DIR] [--epochs N], e --guarda JOB. Per le prove, dopo il JOB:
+//   --check DIR      esegue i passi di DIR/batches.txt e scrive grad1.f32 e params.f32 (tests/compare_train.py)
+//   --misura FILE    loudness e gain di un .pnam dello stesso job (tests/compare_export.py)
+//   --ordine FILE    batch scelti da un file, uno per riga
+//   --modello FILE   scrive modello coi pesi iniziali e forme dei tensori, senza scheda (tests/check_job.py)
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -18,6 +27,7 @@
 #include <thread>
 #include <vector>
 
+#include "bolt_job.h"
 #include "control.h"
 #include "export.h"
 #include "gpu_a2.h"
@@ -108,10 +118,11 @@ void Picture(pnam::Screen& screen, pnam::Job& job)
         knob.name = spec.at("name");
         knob.steps = spec.value("type", "continuous") == "switch";
         knob.low = knob.steps ? 0 : spec.at("min").get<double>();
-        knob.high = knob.steps ? (double)spec.at("enum_names").size() - 1 : spec.at("max").get<double>();
+        const std::vector<std::string> positions = knob.steps ? pnam::Positions(spec) : std::vector<std::string>();
+        knob.high = knob.steps ? (double)positions.size() - 1 : spec.at("max").get<double>();
         const pnam::Json& start = spec.at("default");
         if (knob.steps && start.is_string())
-            knob.nominal = (double)(std::find(spec.at("enum_names").begin(), spec.at("enum_names").end(), start) - spec.at("enum_names").begin());
+            knob.nominal = (double)(std::find(positions.begin(), positions.end(), start.get<std::string>()) - positions.begin());
         else
             knob.nominal = start.get<double>();
         knob.value = knob.nominal;
@@ -143,7 +154,8 @@ void Describe(pnam::Screen& screen, const pnam::Job& job, const pnam::fs::path& 
 class Trainer
 {
 public:
-    Trainer(pnam::Job& job, const pnam::fs::path& stimulusPath) :
+    // gpus: "2" = batch diviso fra due schede; "prova" = la stessa scheda aperta due volte (controllo)
+    Trainer(pnam::Job& job, const pnam::fs::path& stimulusPath, const std::string& gpus) :
         job(job), stimulus(pnam::ReadWav(stimulusPath, job.sampleRate))
     {
         std::map<std::pair<std::string, size_t>, std::vector<uint32_t>> seen;
@@ -154,13 +166,11 @@ public:
         std::printf("Dati sulla GPU: %.0f MB per rete\n", data.values.size() * sizeof(float) / 1e6);
         if (job.half)
             std::printf("Attivazioni fp16, gradienti di strato bf16\n");
-        // PNAM_GPU=2: batch diviso fra due schede; PNAM_GPU=prova: la stessa scheda aperta due volte (controllo)
-        const char* gpus = std::getenv("PNAM_GPU");
-        if (gpus && (std::string(gpus) == "2" || std::string(gpus) == "prova"))
+        if (gpus == "2" || gpus == "prova")
         {
             if (job.batch % 2)
                 throw std::runtime_error("con due schede il batch deve essere pari");
-            second = std::make_unique<gpugrad::GpuDevice>(false, false, std::string(gpus) == "2" ? 1 : 0);
+            second = std::make_unique<gpugrad::GpuDevice>(false, false, gpus == "2" ? 1 : 0);
             std::printf("Batch diviso: %s + %s\n", device.GetName().c_str(), second->GetName().c_str());
         }
         if (!job.active[0] || !job.active[1])
@@ -278,8 +288,8 @@ public:
         updates++;
     }
 
-    // ESR media delle validazioni, [Lite, Full]
-    std::pair<double, double> Validate()
+    // ESR media delle validazioni, [Lite, Full]; only = una rete sola
+    std::pair<double, double> Validate(size_t only = 2)
     {
         double sum[2] = { 0, 0 };
         size_t count = 0;
@@ -297,7 +307,7 @@ public:
 
             for (size_t side = 0; side < 2; side++)
             {
-                if (!job.active[side])
+                if (!job.active[side] || (only < 2 && side != only))
                     continue;
                 const Vector& weights = job.branches[side].Forward(capture.controls);
                 Vector outputs(job.batch * job.frames);
@@ -364,7 +374,9 @@ public:
     void SaveCheckpoint(const pnam::fs::path& path) const
     {
         pnam::Writer out;
-        out.Value((uint64_t)0x31304d414e50);    // "PNAM01"
+        out.Value(pnam::CheckpointV2);
+        out.Value(job.signature);
+        out.Value(job.validationSignature);
         out.Value((uint64_t)epoch);
         out.Value((uint64_t)updates);
         out.Value((uint64_t)adam.step);
@@ -385,15 +397,17 @@ public:
         pnam::WriteAtomic(path, out.bytes);
     }
 
-    void LoadCheckpoint(const pnam::fs::path& path)
+    // false: le validazioni non sono quelle del checkpoint, e il suo ESR migliore non si confronta con quelli nuovi
+    bool LoadCheckpoint(const pnam::fs::path& path)
     {
         pnam::Reader in;
         std::ifstream file(path, std::ios::binary);
         in.bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 
-        uint64_t magic = 0, done = 0, applied = 0, steps = 0;
-        in.Value(magic);
-        pnam::Require(magic == 0x31304d414e50, "checkpoint di un altro formato");
+        uint64_t done = 0, applied = 0, steps = 0;
+        const auto [network, validation] = in.Header();
+        if (network && job.signature && network != job.signature)
+            throw pnam::JobError({ "checkpoint di un'altra rete o di altre manopole (" + pnam::Utf8(path) + ")" });
         in.Value(done);
         in.Value(applied);
         in.Value(steps);
@@ -422,6 +436,28 @@ public:
         epoch = done;
         updates = applied;
         adam.step = steps;
+        return !validation || !job.validationSignature || validation == job.validationSignature;
+    }
+
+    // L'ESR del modello migliore sulle validazioni di adesso
+    void MeasureBest()
+    {
+        for (size_t side = 0; side < 2; side++)
+        {
+            if (!job.active[side] || !best[side].epoch)
+                continue;
+            const std::vector<Vector> params = job.branches[side].params;
+            float headScale = 0;
+            pnam::Unpack(best[side].chunk, job.branches[side], headScale);
+            const auto [lite, full] = Validate(side);
+            best[side].esr = side ? full : lite;
+            job.branches[side].params = params;
+        }
+    }
+
+    void WriteModel(const pnam::fs::path& path) const
+    {
+        pnam::WriteAtomic(path, pnam::BuildPnam(job, best, "Bolt (" + DeviceName() + ")"));
     }
 
     // Tiene i pesi delle larghezze migliorate e riscrive il .pnam
@@ -439,17 +475,25 @@ public:
             changed = true;
         }
         if (changed && (!job.active[0] || best[0].epoch) && (!job.active[1] || best[1].epoch))
-            pnam::WriteAtomic(pnamPath, pnam::BuildPnam(job, best, "pnam_train (" + DeviceName() + ")"));
+            WriteModel(pnamPath);
         return changed;
     }
 
     void Train(size_t epochs, const pnam::fs::path& jobDir)
     {
-        const pnam::fs::path checkpoint = jobDir / "pnam-resume.bin", pnamPath = jobDir / "member-0" / (job.isStatic ? "model.nam" : "model_parametric.pnam");
+        const pnam::fs::path checkpoint = jobDir / (job.native ? "checkpoint.bin" : "pnam-resume.bin");
+        const pnam::fs::path pnamPath = job.native ? jobDir / "model.pnam" : jobDir / "member-0" / (job.isStatic ? "model.nam" : "model_parametric.pnam");
         const size_t primary = job.active[1] ? 1 : 0;    // la larghezza che dà ESR "migliore" ed export
         if (pnam::fs::exists(checkpoint))
         {
-            LoadCheckpoint(checkpoint);
+            const bool comparable = LoadCheckpoint(checkpoint);
+            if (!comparable)
+            {
+                MeasureBest();
+                std::printf("Validazioni diverse da quelle del checkpoint: il migliore e' stato rimisurato\n");
+            }
+            if (best[primary].epoch && (!comparable || !pnam::fs::exists(pnamPath)))
+                WriteModel(pnamPath);
             std::printf("Ripresa dall'epoca %zu (migliore %s %.6f all'epoca %llu)\n", epoch, primary ? "Full" : "Lite", best[primary].esr,
                 (unsigned long long)best[primary].epoch);
         }
@@ -581,7 +625,8 @@ public:
             epoch++;
             const bool improved = Keep({ esrLite, esrFull }, pnamPath);
             SaveCheckpoint(checkpoint);
-            control.Save("resume-0.json", { { "completed_epoch", epoch }, { "restart_epoch", epoch + 1 }, { "global_step", updates },
+            if (!job.native)
+                control.Save("resume-0.json", { { "completed_epoch", epoch }, { "restart_epoch", epoch + 1 }, { "global_step", updates },
                 { "adam_step", adam.step }, { "best_esr", best[primary].esr } });
             const auto end = std::chrono::steady_clock::now();
 
@@ -615,7 +660,7 @@ public:
             }
             screen.Snapshot();
             screen.Draw(view);
-            control.Write({ { "batches_completed", batches.size() }, { "batch_fraction", 1 },
+            control.Write({ { "batches_completed", batches.size() }, { "batch_fraction", 1 }, { "global_step", updates },
                 { "iterations_per_second", batches.size() / training }, { "eta", (double)(epochs - epoch) * seconds },
                 { "export", best[primary].epoch ? pnam::Json(pnam::Utf8(pnamPath)) : pnam::Json() } });
         }
@@ -735,11 +780,10 @@ void Check(pnam::Job& job, Trainer& trainer, const pnam::fs::path& dir)
 void Report(const pnam::Job& job, Trainer& trainer, const pnam::fs::path& path)
 {
     pnam::Json payload = pnam::ReadJson(path);
-    const pnam::Json shapes = pnam::ReadJson(job.templatePath).at("shapes");
     for (size_t side = 0; side < 2; side++)
     {
         float headScale = 0;
-        pnam::Branch branch = pnam::LoadBranch(payload, side, shapes, headScale);
+        pnam::Branch branch = pnam::LoadBranch(payload, side, job.shapes, headScale);
         const pnam::Level level = trainer.Measure(side, branch.Forward(pnam::NominalControls(payload.at("config").at("params"))));
         std::printf("MISURA %zu %.10f %.10f\n", side, level.loudness, level.gain);
     }
@@ -752,14 +796,14 @@ void Watch(const pnam::fs::path& dir)
 {
     pnam::Job job = pnam::LoadJob(dir, {});
     pnam::Screen screen;
-    pnam::Require((bool)screen, "--guarda: serve un terminale");
+    pnam::Require((bool)screen, "per guardare serve un terminale");
     if (!job.isStatic)
         Picture(screen, job);
     screen.full.active = job.active[1];
     screen.lite.active = job.active[0];
     Describe(screen, job, dir, "?");
 
-    const pnam::fs::path progressPath = dir / "progress.json", checkpoint = dir / "pnam-resume.bin";
+    const pnam::fs::path progressPath = dir / "progress.json", checkpoint = dir / (job.native ? "checkpoint.bin" : "pnam-resume.bin");
     pnam::Screen::State view;
     view.watching = true;
     pnam::fs::file_time_type loaded{};
@@ -788,9 +832,8 @@ void Watch(const pnam::fs::path& dir)
                 pnam::Reader in;
                 std::ifstream file(checkpoint, std::ios::binary);
                 in.bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-                uint64_t magic = 0, ignored = 0;
-                in.Value(magic);
-                pnam::Require(magic == 0x31304d414e50, "checkpoint di un altro formato");
+                uint64_t ignored = 0;
+                in.Header();
                 for (int i = 0; i < 3; i++)
                     in.Value(ignored);
                 for (size_t side = 0; side < 2; side++)
@@ -836,7 +879,7 @@ void Watch(const pnam::fs::path& dir)
             const auto quiet = error ? 0 : std::chrono::duration_cast<std::chrono::seconds>(pnam::fs::file_time_type::clock::now()
                 - touched).count();
             view.note = status == "completed" ? "FINITO" : status == "paused" ? "IN PAUSA (da riprendere rilanciandolo)"
-                : status == "stopped" ? "FERMATO" : quiet > 30 ? "non scrive da " + std::to_string(quiet) + " s: Bolt è chiuso?" : "";
+                : status == "stopped" ? "FERMATO" : status == "failed" ? "ERRORE: " + p.value("error", "") : quiet > 30 ? "non scrive da " + std::to_string(quiet) + " s: Bolt è chiuso?" : "";
             view.paused = !view.note.empty();
 
             for (pnam::Screen::Width* width : { &screen.full, &screen.lite })
@@ -863,61 +906,144 @@ void Watch(const pnam::fs::path& dir)
     }
 }
 
-int main(int argc, char** argv)
+// Il controllo del job, senza scheda: in chiaro o in JSON
+int CheckJob(const pnam::fs::path& path, const pnam::fs::path& dataDir, bool json)
 {
-    if (argc < 2)
-    {
-        std::fprintf(stderr, "uso: pnam_train --guarda JOB (segue un addestramento in corso)\n     pnam_train JOB [--dati DIR] [--epochs N] [--check DIR] [--misura FILE] [--ordine FILE]\n");
-        return 2;
-    }
-
+    std::vector<std::string> problems;
+    pnam::Job job;
     try
     {
-        if (std::string(argv[1]) == "--guarda")
+        job = pnam::IsBoltJob(path) ? pnam::BoltJobReader::Load(path, dataDir, false) : pnam::LoadParanamJob(path, dataDir);
+    }
+    catch (const pnam::JobError& e)
+    {
+        problems = e.problems;
+    }
+    catch (const std::exception& e)
+    {
+        problems = { e.what() };
+    }
+    if (json)
+        std::printf("%s\n", pnam::Json({ { "ok", problems.empty() }, { "problems", problems } }).dump(-1, ' ', false, pnam::Json::error_handler_t::replace).c_str());
+    else if (problems.empty())
+        std::printf("Il job si puo' addestrare: %s, %zu epoche\n",
+            !job.active[0] ? "solo Full" : !job.active[1] ? "solo Lite" : "Full + Lite", job.epochs);
+    else
+        std::printf("%s\n", pnam::JobError::Join(problems).c_str());
+    return problems.empty() ? 0 : 3;
+}
+
+int Usage()
+{
+    std::fprintf(stderr, "uso: bolt train JOB [--data CARTELLA] [--epochs N] [--gpus 1|2]\n"
+                         "     bolt check JOB [--data CARTELLA] [--json]\n"
+                         "     bolt watch JOB\n"
+                         "     bolt --version\n");
+    return 2;
+}
+
+int main(int argc, char** argv)
+{
+    std::vector<std::string> args(argv + 1, argv + argc);
+    if (args.empty())
+        return Usage();
+    if (args[0] == "--version")
+    {
+        std::printf("Bolt, job versione %d\n", pnam::JobVersion);
+        return 0;
+    }
+
+    // Comando e job; senza comando vale la forma di prima
+    std::string command = "train";
+    if (args[0] == "train" || args[0] == "check" || args[0] == "watch" || args[0] == "--guarda")
+    {
+        command = args[0] == "--guarda" ? "watch" : args[0];
+        args.erase(args.begin());
+    }
+    if (args.empty() || args[0].starts_with("--"))
+        return Usage();
+    const pnam::fs::path path = args[0];
+
+    pnam::fs::path dataDir, stepsDir, measure, orderPath, modelPath;
+    std::string gpus = std::getenv("PNAM_GPU") ? std::getenv("PNAM_GPU") : "1";
+    size_t epochs = 0;
+    bool json = false;
+    for (size_t i = 1; i < args.size(); i++)
+    {
+        const std::string option = args[i];
+        if (option == "--json" && command == "check")
         {
-            pnam::Require(argc > 2, "--guarda: manca la cartella del job");
-            const pnam::fs::path dir = argv[2];
-            Watch(pnam::fs::exists(dir / "job" / "spec.json") ? dir / "job" : dir);
+            json = true;
+            continue;
+        }
+        const bool training = command == "train";
+        const bool known = ((option == "--data" || option == "--dati") && command != "watch") || (training && (option == "--epochs"
+            || option == "--gpus" || option == "--check" || option == "--misura" || option == "--ordine" || option == "--modello"));
+        if (!known || i + 1 == args.size())
+        {
+            std::fprintf(stderr, known ? "%s: manca il valore\n" : "opzione sconosciuta: %s\n", option.c_str());
+            return Usage();
+        }
+        const std::string value = args[++i];
+        if (option == "--epochs" || option == "--gpus")
+        {
+            if (value.empty() || value.size() > 7 || value.find_first_not_of("0123456789") != std::string::npos || std::stoul(value) == 0
+                || (option == "--gpus" && value != "1" && value != "2"))
+            {
+                std::fprintf(stderr, "%s: valore non valido \"%s\"\n", option.c_str(), value.c_str());
+                return Usage();
+            }
+            if (option == "--epochs")
+                epochs = std::stoul(value);
+            else
+                gpus = value;
+        }
+        else
+            (option == "--check" ? stepsDir : option == "--misura" ? measure : option == "--ordine" ? orderPath
+                : option == "--modello" ? modelPath : dataDir) = value;
+    }
+
+    bool started = false;    // da qui un errore si scrive anche in progress.json
+    try
+    {
+        if (command == "check")
+            return CheckJob(path, dataDir, json);
+        const pnam::fs::path inner = pnam::fs::is_directory(path / "job") ? path / "job" : path;    // la cartella del blocco
+        if (command == "watch")
+        {
+            Watch(pnam::JobDir(inner));
             return 0;
         }
-        pnam::fs::path dataDir, checkDir, measure, orderPath;
-        size_t epochs = 0;
-        for (int i = 2; i + 1 < argc; i += 2)
-        {
-            const std::string option = argv[i];
-            if (option == "--dati")
-                dataDir = argv[i + 1];
-            else if (option == "--check")
-                checkDir = argv[i + 1];
-            else if (option == "--misura")
-                measure = argv[i + 1];
-            else if (option == "--ordine")
-                orderPath = argv[i + 1];
-            else if (option == "--epochs")
-                epochs = std::stoul(argv[i + 1]);
-            else
-                throw std::runtime_error("opzione sconosciuta: " + option);
-        }
 
-        pnam::Job job = pnam::LoadJob(argv[1], dataDir);
-        Trainer trainer(job, pnam::fs::path(argv[0]).parent_path() / "loudness_input.wav");
+        started = stepsDir.empty() && measure.empty() && modelPath.empty();
+        pnam::Job job = pnam::LoadJob(path, dataDir);
+        if (!modelPath.empty())
+        {
+            pnam::WriteAtomic(pnam::fs::absolute(modelPath), pnam::Json({ { "model", job.payload }, { "shapes", job.shapes } }).dump());
+            return 0;
+        }
+        Trainer trainer(job, pnam::fs::path(argv[0]).parent_path() / "loudness_input.wav", gpus);
         std::printf("%s: %zu catture, %zu validazioni, batch %zu, NY %zu\n", trainer.DeviceName().c_str(), job.train.size(),
             job.validation.size(), job.batch, job.frames);
 
-        if (!checkDir.empty())
-            Check(job, trainer, checkDir);
+        if (!stepsDir.empty())
+            Check(job, trainer, stepsDir);
         else if (!measure.empty())
             Report(job, trainer, measure);
         else
         {
             if (!orderPath.empty())
                 trainer.order.open(orderPath);
-            trainer.Train(epochs ? epochs : job.epochs, argv[1]);
+            trainer.Train(epochs ? epochs : job.epochs, pnam::JobDir(path));
         }
+        return 0;
     }
     catch (const std::exception& e)
     {
+        std::fflush(stdout);
         std::fprintf(stderr, "errore: %s\n", e.what());
-        return 1;
+        if (started && pnam::fs::is_directory(pnam::JobDir(path)))
+            pnam::Control::Failed(pnam::JobDir(path), e.what());
+        return dynamic_cast<const pnam::JobError*>(&e) ? 3 : 1;
     }
 }

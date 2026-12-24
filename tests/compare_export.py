@@ -1,6 +1,6 @@
-"""Loudness e gain di pnam_train contro quelli che il ParaNAM Trainer ha scritto in un .pnam.
+"""Loudness e gain di bolt contro quelli che il ParaNAM Trainer ha scritto in un .pnam.
 
-  python compare_export.py PERCORSO/pnam_train.exe JOB DATI FILE.pnam
+  python compare_export.py PERCORSO/bolt.exe JOB DATI FILE.pnam
 """
 
 import json

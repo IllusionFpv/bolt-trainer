@@ -26,6 +26,7 @@ public:
         progress = Read("progress.json");
         progress["device"] = "vulkan";
         progress["device_name"] = device;
+        progress.erase("error");
         started = std::chrono::steady_clock::now() - std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double>(progress.value("elapsed", 0.0)));
     }
@@ -68,6 +69,26 @@ public:
         try
         {
             WriteAtomic(dir / name, value.dump());
+        }
+        catch (const std::exception&)
+        {
+        }
+    }
+
+    // Un errore durante l'addestramento: chi guarda non deve credere che stia ancora girando
+    static void Failed(const fs::path& dir, const std::string& error)
+    {
+        try
+        {
+            std::ifstream file(dir / "progress.json", std::ios::binary);
+            Json progress = file ? Json::parse(file, nullptr, false) : Json();
+            file.close();
+            if (!progress.is_object())
+                progress = Json::object();
+            progress["status"] = "failed";
+            progress["error"] = error;
+            progress["eta"] = nullptr;
+            WriteAtomic(dir / "progress.json", progress.dump(-1, ' ', false, Json::error_handler_t::replace));
         }
         catch (const std::exception&)
         {

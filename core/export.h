@@ -97,6 +97,24 @@ inline Level Measure(const Vector& stimulus, const Render& render)
     return level;
 }
 
+// Il contrario di Chunk(): i pesi di un ramo da quelli di un .pnam con la stessa rete
+inline void Unpack(const Vector& chunk, Branch& branch, float& headScale)
+{
+    size_t at = 0;
+    auto take = [&](Vector& values)
+        {
+            if (at + values.size() > chunk.size())
+                throw std::runtime_error("pesi di un'altra rete");
+            std::copy_n(chunk.begin() + at, values.size(), values.begin());
+            at += values.size();
+        };
+    take(branch.params[0]);
+    headScale = chunk.at(at++);
+    for (size_t i = 1; i < branch.params.size(); i++)
+        take(branch.params[i]);
+    take(branch.anchor);
+}
+
 inline Vector NominalControls(const Json& specs)
 {
     Json values = Json::object();
@@ -181,7 +199,14 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const std::s
         { "validation_esr_full", best[1].esr }, { "validation_esr_lite", best[0].esr },
         { "epoch", best[1].epoch }, { "epoch_full", best[1].epoch }, { "epoch_lite", best[0].epoch },
         { "checkpoint_method", "validation" },
-        { "checkpoint_alpha", job.advanced.value("checkpoint_alpha", 0.75) }, { "deterministic_training", false }, { "advanced_training", job.advanced } };
+        { "deterministic_training", false } };
+    if (job.native)
+        metadata["training"]["recipe"] = job.advanced;    // "training" del job di Bolt
+    else
+    {
+        metadata["training"]["checkpoint_alpha"] = job.advanced.value("checkpoint_alpha", 0.75);
+        metadata["training"]["advanced_training"] = job.advanced;
+    }
     if (!packed)
     {
         // come select_export del ParaNAM Trainer: nel file resta la sola larghezza addestrata
@@ -255,6 +280,8 @@ struct Writer
     }
 };
 
+constexpr uint64_t CheckpointV1 = 0x31304d414e50, CheckpointV2 = 0x32304d414e50;    // "PNAM01", "PNAM02"
+
 struct Reader
 {
     std::string bytes;
@@ -267,6 +294,16 @@ struct Reader
         at += n;
     }
     template <typename T> void Value(T& value) { Raw(&value, sizeof value); }
+    // L'inizio del file: impronte della rete e delle validazioni (0 = non scritte, nei checkpoint della prima versione)
+    std::pair<uint64_t, uint64_t> Header()
+    {
+        uint64_t magic = 0, network = 0, validation = 0;
+        Value(magic);
+        Require(magic == CheckpointV1 || magic == CheckpointV2, "checkpoint di un altro formato");
+        if (magic == CheckpointV2)
+            Value(network), Value(validation);
+        return { network, validation };
+    }
     // Con expected != 0 la lunghezza deve essere quella (stesso job)
     void Floats(Vector& v, size_t expected = 0)
     {

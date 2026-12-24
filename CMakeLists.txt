@@ -28,7 +28,7 @@ add_executable(dual_step tests/dual_step.cpp)
 target_link_libraries(a2_bench PRIVATE pnam_core)
 target_link_libraries(dual_step PRIVATE pnam_core)
 
-add_executable(pnam_train cli/pnam_train.cpp)
-target_link_libraries(pnam_train PRIVATE pnam_core)
+add_executable(bolt cli/bolt.cpp)
+target_link_libraries(bolt PRIVATE pnam_core)
 # accanto al programma: lo stimolo per la loudness dei metadati
 configure_file(resources/loudness_input.wav ${CMAKE_CURRENT_BINARY_DIR}/loudness_input.wav COPYONLY)

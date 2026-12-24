@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Legge il job del worker nativo del ParaNAM Trainer (spec.json + fast-cpu-template.json, come li scrive
-// scripts/train_pc/vulkan_job.py) e le catture WAV. Cio' che non si sa fare viene rifiutato, non ignorato.
+// Il lavoro da addestrare (Job), le catture WAV e il lettore del job del worker nativo del ParaNAM Trainer (spec.json +
+// fast-cpu-template.json, come li scrive scripts/train_pc/vulkan_job.py). Il job di Bolt (job.json) sta in bolt_job.h.
+// Cio' che non si sa fare viene rifiutato, non ignorato.
 #pragma once
 
 #include <algorithm>
@@ -35,6 +36,52 @@ inline void Require(bool condition, const std::string& what)
 {
     if (!condition)
         throw std::runtime_error("non supportato: " + what);
+}
+
+// Formato e lunghezza di un WAV senza leggerne i campioni
+struct WavInfo
+{
+    uint32_t format = 0, channels = 0, rate = 0, bits = 0;
+    size_t frames = 0;
+    bool Readable() const { return channels == 1 && ((format == 1 && (bits == 16 || bits == 24 || bits == 32)) || (format == 3 && bits == 32)); }
+};
+
+inline WavInfo ProbeWav(const fs::path& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    Require((bool)file, "non trovato: " + path.string());
+    const uint64_t total = fs::file_size(path);
+    uint8_t head[40] = {};
+    auto u16 = [&](size_t at) { return (uint32_t)head[at] | ((uint32_t)head[at + 1] << 8); };
+    auto u32 = [&](size_t at) { return u16(at) | (u16(at + 2) << 16); };
+    file.read((char*)head, 12);
+    Require(file && !std::memcmp(head, "RIFF", 4) && !std::memcmp(head + 8, "WAVE", 4), "non e' un WAV: " + path.string());
+
+    WavInfo info;
+    for (uint64_t at = 12; at + 8 <= total;)
+    {
+        file.seekg((std::streamoff)at);
+        file.read((char*)head, 8);
+        const uint64_t size = u32(4), body = at + 8;
+        if (!std::memcmp(head, "fmt ", 4))
+        {
+            std::memset(head, 0, sizeof head);
+            file.read((char*)head, (std::streamsize)std::min<uint64_t>(size, sizeof head));
+            info.format = u16(0) == 0xfffe ? u16(24) : u16(0);
+            info.channels = u16(2);
+            info.rate = u32(4);
+            info.bits = u16(14);
+            file.clear();
+        }
+        else if (!std::memcmp(head, "data", 4))
+        {
+            Require(info.bits >= 8 && info.channels > 0, "WAV senza formato: " + path.string());
+            info.frames = (size_t)(std::min(size, total - body) / (info.bits / 8 * info.channels));
+            return info;
+        }
+        at = body + size + (size & 1);
+    }
+    throw std::runtime_error("WAV senza dati: " + path.string());
 }
 
 // WAV mono PCM 16/24/32 bit o float 32
@@ -100,17 +147,21 @@ struct Capture
 
 struct Job
 {
+    // Job di Bolt (job.json): nomi dei file d'uscita suoi; false = job del ParaNAM Trainer, coi file che cerca chi lo segue
+    bool native = false;
+    // Impronte di rete e manopole, e delle validazioni: la ripresa le confronta col checkpoint (0 = non si sa)
+    uint64_t signature = 0, validationSignature = 0;
     std::vector<Capture> train, validation;
-    Json payload;            // il modello del template, per il .pnam
+    Json payload;            // il modello coi pesi iniziali, per il .pnam
+    Json shapes;             // tensori dell'ipernetwork di ogni rete
     bool active[2] = { true, true };    // [Lite, Full]: quali si addestrano ed esportano
     Json metadata;           // spec.model.metadata
-    Json advanced;           // preferences.advanced_training
+    Json advanced;           // la ricetta, com'e' scritta nel job (nei metadati del modello)
     int sampleRate = 48000;
     // Statico (.nam): una cattura, Full e Lite con pesi propri, uscita portata a -18 dBFS, passo che cala a ogni epoca
     bool isStatic = false;
     double normalization = 1;
     std::vector<std::pair<size_t, size_t>> inactive[2];    // pesi di base che Adam non deve toccare
-    fs::path templatePath;
     Branch branches[2];      // Lite, Full
     float headScale[2];
     size_t batch = 16, frames = 8192, epochs = 100;
@@ -118,10 +169,27 @@ struct Job
     double audioGamma = 1, hyperGamma = 1;    // decadimento del passo, ogni stepSize aggiornamenti
     double audioStepSize = 1, hyperStepSize = 1;    // anche frazionari
     std::string waveform = "mse";
-    double preEmphasis = 0.85;
+    double preEmphasis = 0.85, rawWeight = 1, floorDb = 30, lossScale = 1;    // solo dual_file_esr
+    double levelExponent = 0;    // peso di ogni cattura per il suo livello (0 = nessuno)
+    bool muteReference = false;  // le mute sintetiche contano come a -18 dBFS
     uint32_t seed = 938;
     bool half = false;    // attivazioni e gradienti di strato a 16 bit
 };
+
+// Le posizioni di un interruttore, in ordine: "options" (come le scrive il .pnam) o "enum_names"
+inline std::vector<std::string> Positions(const Json& spec)
+{
+    if (!spec.contains("options") || spec.at("options").is_null())
+        return spec.at("enum_names").get<std::vector<std::string>>();
+    std::vector<std::pair<int, std::string>> found;
+    for (const Json& option : spec.at("options"))
+        found.push_back({ option.at("value").get<int>(), option.at("name").get<std::string>() });
+    std::sort(found.begin(), found.end());
+    std::vector<std::string> names;
+    for (const auto& [value, name] : found)
+        names.push_back(name);
+    return names;
+}
 
 inline Vector Controls(const Json& values, const Json& specs)
 {
@@ -131,10 +199,10 @@ inline Vector Controls(const Json& values, const Json& specs)
         const Json& raw = values.at(spec.at("name").get<std::string>());
         if (spec.value("type", "continuous") == "switch")
         {
-            const Json& names = spec.at("enum_names");
+            const std::vector<std::string> names = Positions(spec);
             size_t index = 0;
             if (raw.is_string())
-                index = std::find(names.begin(), names.end(), raw) - names.begin();
+                index = std::find(names.begin(), names.end(), raw.get<std::string>()) - names.begin();
             else
                 index = (size_t)raw.get<double>();
             Require(index < names.size(), "posizione di interruttore");
@@ -152,6 +220,25 @@ inline Vector Controls(const Json& values, const Json& specs)
     return result;
 }
 
+// Inizio e fine del pezzo da usare, come le fette di Python: secondi negativi contano dalla fine
+inline std::pair<long long, long long> Bounds(const Json& row, long long length, int rate)
+{
+    auto at = [&](const char* key, long long fallback)
+        {
+            const std::string seconds = std::string(key) + "_seconds", samples = std::string(key) + "_samples";
+            long long value = fallback;
+            if (row.contains(samples) && !row.at(samples).is_null())
+                value = row.at(samples);
+            else if (row.contains(seconds) && !row.at(seconds).is_null())
+                value = std::llround(rate * row.at(seconds).get<double>());
+            if (value < 0)
+                value += length;
+            return std::clamp<long long>(value, 0, length);
+        };
+    const long long start = at("start", 0);
+    return { start, std::max(start, at("stop", length)) };
+}
+
 inline Capture LoadCapture(const Json& row, const Json& specs, int rate, const fs::path& dataDir)
 {
     auto path = [&](const char* key)
@@ -164,20 +251,7 @@ inline Capture LoadCapture(const Json& row, const Json& specs, int rate, const f
     Vector x = ReadWav(capture.inputPath, rate), y = ReadWav(path("y_path"), rate);
     Require(x.size() == y.size(), "ingresso e uscita di lunghezza diversa");
 
-    // Come le fette di Python: secondi negativi contano dalla fine
-    auto at = [&](const char* key, long long fallback)
-        {
-            const std::string seconds = std::string(key) + "_seconds", samples = std::string(key) + "_samples";
-            long long value = fallback;
-            if (row.contains(samples) && !row.at(samples).is_null())
-                value = row.at(samples);
-            else if (row.contains(seconds) && !row.at(seconds).is_null())
-                value = std::llround(rate * row.at(seconds).get<double>());
-            if (value < 0)
-                value += (long long)x.size();
-            return std::clamp<long long>(value, 0, (long long)x.size());
-        };
-    const long long start = at("start", 0), stop = std::max(start, at("stop", (long long)x.size()));
+    const auto [start, stop] = Bounds(row, (long long)x.size(), rate);
     x = Vector(x.begin() + start, x.begin() + stop);
     y = Vector(y.begin() + start, y.begin() + stop);
 
@@ -266,7 +340,7 @@ inline Branch LoadBranch(const Json& payload, size_t index, const Json& shapes, 
 
 // Come file_energies + waveform_gradient del worker: ogni cattura vera divisa per la sua energia (intera e con
 // pre-enfasi), con un pavimento a floor_db sotto la mediana; le mute sintetiche restano MSE non pesata
-inline void DualFileEsr(Job& job, const Json& learning)
+inline void DualFileEsr(Job& job)
 {
     const float pre = (float)job.preEmphasis;
     std::vector<std::pair<double, double>> energies(job.train.size());
@@ -291,8 +365,7 @@ inline void DualFileEsr(Job& job, const Json& learning)
     }
     std::sort(raw.begin(), raw.end());
     Require(!raw.empty(), "dual_file_esr senza catture vere");
-    const double floor = raw[(raw.size() - 1) / 2] * std::pow(10.0, -learning.value("dual_floor_db", 30.0) / 10.0);
-    const double rawWeight = learning.value("dual_raw_weight", 1.0), extra = learning.value("waveform_loss_scale", 1.0);
+    const double floor = raw[(raw.size() - 1) / 2] * std::pow(10.0, -job.floorDb / 10.0);
 
     for (size_t c = 0; c < job.train.size(); c++)
     {
@@ -303,13 +376,32 @@ inline void DualFileEsr(Job& job, const Json& learning)
             continue;
         }
         const double lift = std::max(1.0, floor / energies[c].first);
-        const double scale = capture.mseScale * extra;
-        capture.mseScale = rawWeight * scale / (energies[c].first * lift);
+        const double scale = capture.mseScale * job.lossScale;
+        capture.mseScale = job.rawWeight * scale / (energies[c].first * lift);
         capture.emphScale = scale / (energies[c].second * lift);
     }
 }
 
-inline Job LoadJob(const fs::path& jobDir, const fs::path& dataDir)
+// I pesi della loss di ogni cattura di addestramento, a dati caricati
+inline void WeighCaptures(Job& job)
+{
+    if (job.levelExponent != 0)
+        for (Capture& capture : job.train)
+        {
+            double total = 0;
+            for (float value : capture.target)
+                total += (double)value * value;
+            total /= (double)capture.target.size();
+            const double reference = std::pow(10.0, -1.8);
+            if (capture.synthetic && job.muteReference)
+                total = reference;
+            capture.mseScale = std::pow(reference / std::max(total, std::pow(10.0, -5.8)), job.levelExponent / 2);
+        }
+    if (job.waveform == "dual_file_esr")
+        DualFileEsr(job);
+}
+
+inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir)
 {
     const Json spec = ReadJson(jobDir / "spec.json"), tmpl = ReadJson(jobDir / "fast-cpu-template.json");
     const Json& payload = tmpl.at("model");
@@ -325,6 +417,12 @@ inline Job LoadJob(const fs::path& jobDir, const fs::path& dataDir)
     job.waveform = learning.value("waveform_loss", "mse");
     Require(job.waveform == "mse" || job.waveform == "dual_file_esr", "waveform_loss " + job.waveform + " (solo mse e dual_file_esr)");
     job.preEmphasis = learning.value("dual_pre_emphasis", 0.85);
+    job.floorDb = learning.value("dual_floor_db", 30.0);
+    job.rawWeight = learning.value("dual_raw_weight", 1.0);
+    job.lossScale = learning.value("waveform_loss_scale", 1.0);
+    if (learning.value("rms_loss_normalization", false))
+        job.levelExponent = learning.value("rms_loss_normalization_exponent", 2.0);
+    job.muteReference = learning.value("synthetic_mute_reference_rms", false);
     Require(options.value("optimizer", "Adam") == "Adam", "solo Adam");
     Require(!learning.value("snr_weighted_loss_normalization", false), "snr_weighted_loss_normalization");
     Require(options.value("checkpoint_method", "validation") == "validation", "checkpoint_method (solo validation)");
@@ -335,7 +433,7 @@ inline Job LoadJob(const fs::path& jobDir, const fs::path& dataDir)
     job.active[1] = flavor != "lite";    // Full
 
     job.payload = payload;
-    job.templatePath = jobDir / "fast-cpu-template.json";
+    job.shapes = tmpl.value("shapes", Json::array());
     job.metadata = model.value("metadata", Json::object());
     job.advanced = options;
     for (size_t i = 0; i < 2; i++)
@@ -402,9 +500,6 @@ inline Job LoadJob(const fs::path& jobDir, const fs::path& dataDir)
     for (const Json& i : learning.value("synthetic_mute_train_indices", Json::array()))
         synthetic.insert(i.get<size_t>());
 
-    const bool normalize = learning.value("rms_loss_normalization", false);
-    const double exponent = learning.value("rms_loss_normalization_exponent", 2.0) / 2;
-
     for (const char* split : { "train", "validation" })
     {
         const bool training = std::string(split) == "train";
@@ -426,17 +521,6 @@ inline Job LoadJob(const fs::path& jobDir, const fs::path& dataDir)
             if (training)
             {
                 capture.synthetic = synthetic.count(index - 1) != 0;
-                if (normalize)
-                {
-                    double total = 0;
-                    for (float value : capture.target)
-                        total += (double)value * value;
-                    total /= (double)capture.target.size();
-                    const double reference = std::pow(10.0, -1.8);
-                    if (capture.synthetic && learning.value("synthetic_mute_reference_rms", false))
-                        total = reference;
-                    capture.mseScale = std::pow(reference / std::max(total, std::pow(10.0, -5.8)), exponent);
-                }
                 job.train.push_back(std::move(capture));
             }
             else
@@ -457,8 +541,7 @@ inline Job LoadJob(const fs::path& jobDir, const fs::path& dataDir)
                     value *= (float)job.normalization;
         job.metadata = payload.value("metadata", Json::object());
     }
-    if (job.waveform == "dual_file_esr")
-        DualFileEsr(job, learning);
+    WeighCaptures(job);
     return job;
 }
 }
