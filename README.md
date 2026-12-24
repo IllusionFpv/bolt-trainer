@@ -17,7 +17,7 @@ validazione, pausa e ripresa. Il resto lo rifiuta. Manca `train_esr` nei metadat
 
 Serve l'SDK di Vulkan. Dopo il clone: `git submodule update --init --recursive`.
 
-- **Windows:** Visual Studio 2022 e LLVM (`C:\Program Files\LLVM`), poi `build.cmd`: il programma è in `build\bolt.exe`.
+- **Windows:** Visual Studio 2022 e LLVM (`C:\Program Files\LLVM`), poi `.\build.cmd`: il programma è in `build\bolt.exe`.
 - **Linux:** CMake, Ninja, clang o g++: `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build --target bolt`.
   Se l'SDK non contiene il loader, indicare quello di sistema: `-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so.1`.
 
