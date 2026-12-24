@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// L'A2 sulla GPU (gpugrad) con UN set di pesi per tutto il batch, scritto da fuori a ogni passo (dall'ipernetwork) e coi
-// gradienti riletti. Pesi e gradienti sono vettori piatti nell'ordine dei file .nam.
+// The A2 on the GPU (gpugrad) with ONE set of weights for the whole batch, written from outside at every step (by the
+// hypernetwork), and the gradients read back. Weights and gradients are flat vectors in the order of .nam files.
 #pragma once
 
 #include <chrono>
@@ -20,14 +20,14 @@ namespace pnam
 {
 constexpr size_t ReceptiveField = 6346;
 
-// Dove va il tempo di Step(), in microsecondi sommati
+// Where the time of Step() goes, in summed microseconds
 struct StepTimes
 {
-    double write = 0;     // pesi, gradienti azzerati, posizioni (CPU)
-    double record = 0;    // registrazione del comando (CPU), quando cambia la cattura
-    double submit = 0;    // invio e attesa della GPU
-    double gpu = 0;       // di cui eseguito dalla GPU (timestamp)
-    double read = 0;      // gradienti riletti (CPU)
+    double write = 0;     // weights, zeroed gradients, positions (CPU)
+    double record = 0;    // command recording (CPU), when the capture changes
+    double submit = 0;    // submitting and waiting for the GPU
+    double gpu = 0;       // of which spent running on the GPU (timestamps)
+    double read = 0;      // gradients read back (CPU)
 };
 
 template <int Channels>
@@ -36,7 +36,7 @@ class GpuA2
     using Model = A2<Channels, gpugrad::GpuBackend>;
 
 public:
-    // batch finestre di frames campioni d'uscita (l'ingresso di ognuna ha ReceptiveField campioni in più)
+    // batch windows of frames output samples (the input of each one has ReceptiveField extra samples)
     GpuA2(gpugrad::GpuDevice& device, size_t batch, size_t frames, float headScale, bool half = false) :
         batch(batch),
         frames(frames),
@@ -44,11 +44,11 @@ public:
         context(device, batch, 2 * count + 4096, ArenaFloats(batch, frames + ReceptiveField))
     {
         model.SetHeadScale(headScale);
-        context.SetHalfMemory(half);    // attivazioni e gradienti di strato a 16 bit
+        context.SetHalfMemory(half);    // 16-bit activations and layer gradients
         model.SetTrainingContext(&context);
 
         if (model.GetReceptiveField() != ReceptiveField)
-            throw std::runtime_error("campo ricettivo inatteso");
+            throw std::runtime_error("unexpected receptive field");
 
         gpugrad::GpuArena& arena = context.GetBufferArena();
         arena.GetBuffer(input, frames + ReceptiveField);
@@ -82,7 +82,7 @@ public:
         context.Download(output, outputs);
     }
 
-    // dopo Forward(). outputGradient: batch * frames; gradient: NumWeights(), sommato sul batch
+    // after Forward(). outputGradient: batch * frames; gradient: NumWeights(), summed over the batch
     void Backward(const float* outputGradient, std::span<float> gradient)
     {
         context.SelectRecording(0);
@@ -96,9 +96,9 @@ public:
         ReadGradient(gradient);
     }
 
-    // Dati tenuti sulla GPU (ingressi e bersagli in un blocco solo). Una finestra è data dalla posizione del suo primo
-    // campione d'ingresso (frames + ReceptiveField campioni); il bersaglio sono i frames campioni che cominciano
-    // targetShift più avanti, uguale per tutto il batch. In fondo devono restare frames + ReceptiveField campioni liberi.
+    // Data kept on the GPU (inputs and targets in a single block). A window is given by the position of its first input
+    // sample (frames + ReceptiveField samples); the target is the frames samples starting targetShift further on, the same
+    // for the whole batch. At the end there must be frames + ReceptiveField spare samples.
     void SetData(const float* values, size_t numSamples)
     {
         keys.clear();
@@ -106,9 +106,9 @@ public:
         context.UploadData(0, values, numSamples);
     }
 
-    // Un passo intero in un solo invio: avanti, mseScale * MSE + mrstftWeight * MRSTFT (come in ParaNAM: convergenza
-    // spettrale + log-magnitudine su tutto il batch), indietro. gradient come quello di Backward().
-    // slot: una registrazione tenuta da parte per ogni valore (una per cattura), rifatta solo se cambiano le costanti
+    // A whole step in a single submission: forward, mseScale * MSE + mrstftWeight * MRSTFT (as in ParaNAM: spectral
+    // convergence + log magnitude over the whole batch), backward. gradient is the same as in Backward().
+    // slot: a recording kept aside for each value (one per capture), redone only when the constants change
     void Step(std::span<const float> weights, const size_t* starts, uint32_t targetShift, double mseScale, double mrstftWeight,
         std::span<float> gradient, size_t slot = 0, double emphScale = 0, double pre = 0)
     {
@@ -119,9 +119,9 @@ public:
         SetWeights(weights);
         context.ZeroGradients();
         SetOffsets(starts);
-        Require(total == 0, "con il batch diviso si usano StepStart, StepMiddle, StepEnd");
+        Require(total == 0, "with a split batch use StepStart, StepMiddle, StepEnd");
 
-        // Lo slot 0 del contesto resta a Forward(), Backward() e agli altri
+        // The context's slot 0 is left to Forward(), Backward() and the others
         context.SelectRecording(slot + 1);
         if (keys.size() <= slot)
             keys.resize(slot + 1);
@@ -163,10 +163,10 @@ public:
 
     StepTimes times;
 
-    // Il batch diviso tra piu' dispositivi: questo ne fa una parte di `whole` finestre in tutto
+    // The batch split across devices: this one does a part of `whole` windows in total
     void SetSplit(size_t whole) { total = whole; keys.clear(); }
 
-    // Fase 1 (invia e non aspetta): avanti, MSE/ESR, spettri e norme di questa parte
+    // Phase 1 (submits without waiting): forward, MSE/ESR, spectra and norms of this part
     void StepStart(std::span<const float> weights, const size_t* starts, uint32_t targetShift, double mseScale, double mrstftWeight,
         size_t slot, double emphScale, double pre)
     {
@@ -195,20 +195,20 @@ public:
         keys[slot] = key;
     }
 
-    // Aspetta la fase 1 e da' le norme di questa parte (6 numeri: due per risoluzione)
+    // Waits for phase 1 and returns the norms of this part (6 numbers: two per resolution)
     void StepNorms(float* norms)
     {
         context.Finish();
         mrStft->GetNorms(norms);
     }
 
-    // Fase 2 (invia e non aspetta), con le norme di tutto il batch: gradiente spettrale e passo indietro
+    // Phase 2 (submits without waiting), with the norms of the whole batch: spectral gradient and backward pass
     void StepMiddle(const float* norms)
     {
         context.SelectRecording(2 * current.slot + 2);
         mrStft->SetNorms(norms);
 
-        // la registrazione della fase 2 vale finche' vale quella della fase 1
+        // the phase 2 recording is valid as long as the phase 1 one is
         if (!fresh && context.CanResubmit())
         {
             context.ResubmitStart();
@@ -228,7 +228,7 @@ public:
         ReadGradient(gradient);
     }
 
-    // La sola uscita, per la validazione. outputs: batch * frames
+    // The output alone, for validation. outputs: batch * frames
     void Predict(std::span<const float> weights, const size_t* starts, float* outputs)
     {
         SetWeights(weights);
@@ -241,7 +241,7 @@ public:
         context.Download(output, outputs);
     }
 
-    // Solo la MRSTFT, per il confronto col motore di ParaNAM: gradiente rispetto all'uscita di pred. pred e gradient:
+    // MRSTFT alone, to compare with ParaNAM's engine: gradient with respect to the output pred. pred and gradient:
     // batch * frames.
     void SpectralGradient(const float* pred, const size_t* starts, uint32_t targetShift, float* gradient)
     {
@@ -263,9 +263,9 @@ private:
         uint32_t shift = 0;
         bool operator==(const Key&) const = default;
     };
-    std::vector<Key> keys;    // costanti registrate in ogni slot
+    std::vector<Key> keys;    // constants recorded in each slot
 
-    // MSE (o ESR) mediata sul batch intero
+    // MSE (or ESR) averaged over the whole batch
     void RecordWaveform(uint32_t targetShift, double mseScale, double emphScale, double pre)
     {
         const double whole = (double)(total ? total : batch);
@@ -277,7 +277,7 @@ private:
             targetShift, (uint32_t)batch, (float)(2.0 * mseScale / ((double)frames * whole)) };
         if (emphScale == 0)
             context.Dispatch("mse_loss", {}, mse, gpugrad::NumGroups(frames), (uint32_t)batch);
-        else    // ESR: in piu' l'errore con la pre-enfasi, mediato sui frames - 1 campioni di ogni finestra
+        else    // ESR: plus the pre-emphasized error, averaged over the frames - 1 samples of each window
         {
             struct
             {
@@ -288,7 +288,7 @@ private:
         }
     }
 
-    size_t total = 0;    // 0: il batch e' tutto qui
+    size_t total = 0;    // 0: the batch is all here
     struct { size_t slot = 0; double weight = 0; } current;
     bool fresh = true;
 
@@ -311,7 +311,7 @@ private:
             offsets[w] = (uint32_t)starts[w];
     }
 
-    // Gli ingressi del batch dai dati e il passaggio in avanti
+    // The batch inputs from the data and the forward pass
     void RecordForward()
     {
         context.RecordUpload(offsetsTable, offsets.data(), offsets.size());
@@ -337,7 +337,7 @@ private:
         return probe.GetNumWeights();
     }
 
-    // Come MakeA2GpuTrainer di nam-cpu-trainer, più i buffer propri e i parziali dei gradienti dei pesi
+    // Like MakeA2GpuTrainer in nam-cpu-trainer, plus our own buffers and the partial gradients of the weights
     static size_t ArenaFloats(size_t batch, size_t windowSamples)
     {
         const size_t perWindow = ((3 * 23) + 8) * Channels * (windowSamples + 16) + 4 * (windowSamples + 16);
@@ -345,8 +345,8 @@ private:
             + gpugrad::GpuMrStftLoss::ArenaFloats(batch, windowSamples - ReceptiveField, true);
     }
 
-    // L'ordine dei pesi nella memoria della GPU non è quello del .nam: si scrivono gli indici come pesi e si guarda
-    // dove sono finiti (13 mila, esatti in float). I gradienti hanno la stessa disposizione dei pesi.
+    // The order of the weights in GPU memory is not the .nam one: we write the indices as weights and look at where they
+    // ended up (13 thousand, exact in float). Gradients have the same layout as the weights.
     void BuildWeightMap()
     {
         std::vector<float> indices(count);
@@ -361,13 +361,13 @@ private:
                 map.push_back((size_t)block.weights.host[i]);
 
         if (map.size() != count)
-            throw std::runtime_error("blocchi dei gradienti diversi dai pesi");
+            throw std::runtime_error("gradient blocks do not match the weights");
     }
 
     void SetWeights(std::span<const float> weights)
     {
         if (weights.size() != count)
-            throw std::runtime_error("numero di pesi sbagliato");
+            throw std::runtime_error("wrong number of weights");
 
         size_t next = 0;
         for (const gpugrad::GradientBlock& block : context.GetGradientBlocks())

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// L'ipernetwork di HyperA2 e Adam, come nel worker nativo del ParaNAM Trainer (fast_cpu_model.py: Conditioner,
-// HyperBranch; fast_cpu_training.py: optimize), in float32 sulla CPU.
+// HyperA2's hypernetwork and Adam, as in ParaNAM Trainer's native worker (fast_cpu_model.py: Conditioner,
+// HyperBranch; fast_cpu_training.py: optimize), in float32 on the CPU.
 #pragma once
 
 #include <cmath>
@@ -22,24 +22,24 @@ using ConstColumn = Eigen::Map<const Eigen::VectorXf>;
 struct Target
 {
     bool lowRank = false;
-    size_t offset = 0, count = 0;            // nei pesi di base (ordine .nam)
-    size_t out = 0, rank = 0, rest = 0;      // solo basso rango: delta = u (out x rank) @ v (rank x rest)
+    size_t offset = 0, count = 0;            // into the base weights (.nam order)
+    size_t out = 0, rank = 0, rest = 0;      // low rank only: delta = u (out x rank) @ v (rank x rest)
 };
 
-// Pesi di un ramo (Lite o Full) dalle manopole: base + delta calcolati da una MLP (LeakyReLU fra gli strati).
-// I parametri addestrati sono, nell'ordine: base, W0, b0, W1, b1, ... L'ancora non si addestra.
+// Weights of a branch (Lite or Full) from the controls: base + deltas computed by an MLP (LeakyReLU between layers).
+// The trained parameters are, in order: base, W0, b0, W1, b1, ... The anchor is not trained.
 class Branch
 {
 public:
     std::vector<Vector> params;    // [0] = base
-    std::vector<size_t> widths;    // ingressi, strati nascosti..., uscite della MLP
+    std::vector<size_t> widths;    // inputs, hidden layers..., outputs of the MLP
     Vector anchor;
     std::vector<Target> targets;
     float slope = 0.01f;
 
     const Vector& Forward(const Vector& controls)
     {
-        if (widths.empty())    // statico: solo la base, niente ipernetwork
+        if (widths.empty())    // static: base only, no hypernetwork
             return params[0];
 
         const size_t layers = widths.size() - 1;
@@ -88,7 +88,7 @@ public:
         return weights;
     }
 
-    // Dal gradiente dei pesi a quello dei parametri (stesso ordine di params). Dopo Forward().
+    // From the gradient of the weights to that of the parameters (same order as params). After Forward().
     std::vector<Vector> Backward(const Vector& gradient) const
     {
         if (widths.empty())
@@ -139,7 +139,7 @@ public:
             Vector previous(in);
             Column back(previous.data(), in);
             back.noalias() = ConstMatrix(w.data(), out, in).transpose() * ConstColumn(g.data(), out);
-            // x e' l'uscita dello strato prima: stesso segno
+            // x is the output of the previous layer: same sign
             back = (ConstColumn(x.data(), in).array() > 0).select(back, back * slope);
             g = std::move(previous);
         }
@@ -147,7 +147,7 @@ public:
         return result;
     }
 
-    // Dopo Forward(): l'ingresso di ogni strato della MLP (per la schermata)
+    // After Forward(): the input of each MLP layer (for the screen)
     const std::vector<Vector>& Inputs() const { return inputs; }
 
     size_t Positions() const
@@ -163,7 +163,7 @@ private:
     Vector delta, anchored, weights;
 };
 
-// Adam (beta 0,9 / 0,999) con decadimento dei pesi aggiunto al gradiente e taglio per norma globale
+// Adam (beta 0.9 / 0.999) with weight decay added to the gradient and clipping by global norm
 class Adam
 {
 public:
@@ -202,11 +202,11 @@ public:
         }
     }
 
-    // Stato da mettere nel checkpoint; dopo Load() (su un Adam nuovo) si passano le dimensioni attese in Prepare()
+    // State to put in the checkpoint; after Load() (on a new Adam) the expected sizes are passed to Prepare()
     std::vector<std::pair<Vector, Vector>> moments;
     size_t step = 0;
 
 private:
-    Eigen::VectorXf value;    // gradiente tagliato, col decadimento
+    Eigen::VectorXf value;    // clipped gradient, with the decay
 };
 }

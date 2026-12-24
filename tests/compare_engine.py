@@ -1,9 +1,9 @@
-"""Uscite e gradienti del nostro passo A2 contro il motore Vulkan del ParaNAM Trainer, a parità di pesi.
+"""Outputs and gradients of our A2 step against ParaNAM Trainer's Vulkan engine, with the same weights.
 
-Col Python del trainer: python compare_engine.py PERCORSO/a2_step.exe
+With the trainer's Python: python compare_engine.py PATH/a2_step.exe
 
-Con PNAM_16BIT=1 nell'ambiente a2_step usa attivazioni fp16 e gradienti bf16: le soglie sono quelle del loro
-arrotondamento (misurato il 2026-12-23: uscite 3,5e-3, gradienti 3,2e-2 con errore casuale, 4e-4 nel passo con MSE).
+With PNAM_16BIT=1 in the environment a2_step uses fp16 activations and bf16 gradients: the thresholds are those of their
+rounding (measured on 2026-12-23: outputs 3.5e-3, gradients 3.2e-2 with a random error, 4e-4 in the step with MSE).
 """
 
 import os
@@ -20,13 +20,13 @@ RESOLUTIONS = ((1024, 120, 600), (2048, 240, 1200), (512, 50, 240))
 
 
 def mrstft_reference(pred, target):
-    """Il gradiente di fast_cpu_loss.spectral_gradient, tutto in float64."""
+    """The gradient of fast_cpu_loss.spectral_gradient, all in float64."""
     batch, samples = pred.shape
     total = np.zeros((batch, samples))
     for fft, hop, length in RESOLUTIONS:
         pad = fft // 2
         window = np.pad(.5 - .5 * np.cos(2 * np.pi * np.arange(length) / length), ((fft - length) // 2,) * 2)
-        source = np.pad(np.arange(samples), pad, mode="reflect")  # da quale campione viene ogni posizione
+        source = np.pad(np.arange(samples), pad, mode="reflect")  # which sample each position comes from
         at = np.arange(0, len(source) - fft + 1, hop)[:, None] + np.arange(fft)
         spectrum = np.fft.rfft(pred.astype(np.float64)[:, source][:, at] * window)
         goal = np.maximum(np.abs(np.fft.rfft(target.astype(np.float64)[:, source][:, at] * window)), 1e-4)
@@ -59,7 +59,7 @@ def main(exe: str) -> int:
 
         out_theirs = np.array(theirs.forward(np.tile(weights, (BATCH, 1)), inputs))
         grad_theirs = np.array(theirs.backward(error)).astype(np.float64).sum(axis=0)
-        # MSE media sul batch verso un bersaglio casuale, per il passo intero
+        # MSE averaged over the batch towards a random target, for the whole step
         target = (rng.standard_normal((BATCH, FRAMES + RECEPTIVE_FIELD)) * 0.2).astype(np.float32)
         out_again = np.array(theirs.forward(np.tile(weights, (BATCH, 1)), inputs))[:BATCH]
         mse = (out_again - target[:, RECEPTIVE_FIELD:]) * np.float32(2 / (FRAMES * BATCH))
@@ -71,7 +71,7 @@ def main(exe: str) -> int:
             inputs.tofile(d / "inputs.f32")
             error.tofile(d / "doutput.f32")
             target.tofile(d / "target.f32")
-            # MRSTFT: un'uscita vicina al bersaglio e con livelli diversi per finestra (le norme sono del batch)
+            # MRSTFT: an output close to the target, with a different level per window (the norms are the batch's)
             goal = target[:, RECEPTIVE_FIELD:]
             pred = (goal * np.linspace(0.05, 1.5, BATCH, dtype=np.float32)[:, None]
                     + rng.standard_normal(goal.shape).astype(np.float32) * 0.01).astype(np.float32)
@@ -85,19 +85,19 @@ def main(exe: str) -> int:
 
         o, g = relative(out_ours, out_theirs[:BATCH]), relative(grad_ours, grad_theirs)
         worst = np.abs(grad_ours - grad_theirs).max() / np.abs(grad_theirs).max()
-        print(f"{channels} canali, {count} pesi: uscite {o:.2e}, gradienti {g:.2e} (peggiore {worst:.2e})")
+        print(f"{channels} channels, {count} weights: outputs {o:.2e}, gradients {g:.2e} (worst {worst:.2e})")
         t = relative(step_ours, step_theirs)
-        print(f"  passo intero (MSE): gradienti {t:.2e}")
-        # A 8 canali l'arrotondamento float32 da solo arriva a 1e-3 anche fra i due motori del ParaNAM Trainer
+        print(f"  whole step (MSE): gradients {t:.2e}")
+        # With 8 channels float32 rounding alone reaches 1e-3 even between ParaNAM Trainer's two engines
         exact = mrstft_reference(pred, goal)
         m, p = relative(spectral_ours, exact), relative(spectral_theirs, exact)
-        print(f"  MRSTFT, contro il riferimento float64: nostra {m:.2e}, ParaNAM {p:.2e}")
-        # Il rumore float32 della log-magnitudine va da 2e-4 a 2e-3 secondo il segnale, in tutti e due i motori (misurato
-        # il 2026-12-23 su 9 segnali; il percorso senza convergenza spettrale di gpugrad sbaglia quanto quello con)
+        print(f"  MRSTFT, against the float64 reference: ours {m:.2e}, ParaNAM {p:.2e}")
+        # The float32 noise of the log magnitude goes from 2e-4 to 2e-3 depending on the signal, in both engines (measured
+        # on 2026-12-23 on 9 signals; gpugrad's path without spectral convergence is as far off as the one with it)
         half = "PNAM_16BIT" in os.environ
         bad = bad or o > (1e-2 if half else 1e-4) or g > (6e-2 if half else 3e-3) or t > 3e-3 or m > 5e-3
     return int(bad)
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(str(Path(sys.argv[1]).resolve())))

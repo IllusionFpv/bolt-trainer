@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Avanzamento e comandi nella cartella del job, con gli stessi file del worker del ParaNAM Trainer, così chi segue un suo
-// addestramento (vulkan_job.py, vforge) segue anche questo: progress.json, resume-0.json, command.json.
+// Progress and commands in the job folder, with the same files as the ParaNAM Trainer worker, so whoever follows one of
+// its trainings (vulkan_job.py, vforge) can follow this one too: progress.json, resume-0.json, command.json.
 #pragma once
 
 #include <chrono>
@@ -22,7 +22,7 @@ class Control
 public:
     Control(const fs::path& dir, const std::string& device) : dir(dir)
     {
-        fs::remove(dir / "command.json");    // una richiesta rimasta dal giro prima fermerebbe subito questo
+        fs::remove(dir / "command.json");    // a request left over from the previous run would stop this one right away
         progress = Read("progress.json");
         progress["device"] = "vulkan";
         progress["device_name"] = device;
@@ -33,7 +33,7 @@ public:
 
     Json History() const { return progress.value("esr_history", Json::array()); }
 
-    // La cronologia fino all'epoca del checkpoint da cui si riparte (il resto si rifà)
+    // The history up to the epoch of the checkpoint we resume from (the rest is done again)
     void Resume(size_t epoch)
     {
         Json history = Json::array();
@@ -45,7 +45,7 @@ public:
         progress["completed_epoch"] = epoch;
     }
 
-    // full o lite: null se quella larghezza non si addestra. best: l'ESR migliore di Full (di Lite se c'è solo lei)
+    // full or lite: null if that width is not trained. best: the best ESR of Full (of Lite if it is the only one)
     void Epoch(size_t epoch, const Json& full, const Json& lite, double bestFull)
     {
         const double mean = full.is_null() ? lite.get<double>() : lite.is_null() ? full.get<double>() : (full.get<double>() + lite.get<double>()) / 2;
@@ -56,7 +56,7 @@ public:
         progress["resume_available"] = true;
     }
 
-    // Chi legge può tenere aperto il file: un avanzamento non scritto non deve fermare l'addestramento
+    // A reader may be holding the file open: a progress update that cannot be written must not stop the training
     void Write(const Json& changes)
     {
         progress.update(changes);
@@ -75,7 +75,7 @@ public:
         }
     }
 
-    // Un errore durante l'addestramento: chi guarda non deve credere che stia ancora girando
+    // An error during training: whoever is watching must not believe it is still running
     static void Failed(const fs::path& dir, const std::string& error)
     {
         try
@@ -95,7 +95,7 @@ public:
         }
     }
 
-    // "pause", "stop" oppure "" (anche se il file è a metà: si rilegge al giro dopo)
+    // "pause", "stop" or "" (also when the file is half written: it is read again on the next round)
     std::string Request() const
     {
         const std::string action = Read("command.json").value("action", "");

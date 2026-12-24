@@ -1,55 +1,88 @@
 # Bolt
 
-Addestratore C++ per i NAM parametrici (HyperA2) sulla GPU, con Vulkan e senza PyTorch. Prende una cartella con un `job.json`
-e i WAV, e scrive un `.pnam`. Formato del job, uscite e comandi: [docs/job.md](docs/job.md). Licenza GPL-3.0; crediti in
+A C++ trainer for parametric NAMs (HyperA2) on the GPU, with Vulkan and without PyTorch. It takes a folder with a `job.json`
+and the WAVs, and writes a `.pnam`. Job format, outputs and commands: [docs/job.md](docs/job.md). GPL-3.0 license; credits in
 [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ```
-bolt train JOB [--data CARTELLA_WAV] [--epochs 100] [--gpus 2]
-bolt check JOB [--json]                 # si puo' addestrare? tutti i problemi trovati, senza scheda
-bolt watch JOB                          # segue un addestramento di un altro processo
+bolt train JOB [--data WAV_FOLDER] [--epochs 100] [--gpus 2]
+bolt check JOB [--json]                 # can it be trained? all the problems found, without a GPU
+bolt watch JOB                          # follows a training of another process
 ```
 
-Sa fare: HyperA2 (Lite, Full o tutte e due), loss mse e dual_file_esr, MRSTFT, Adam, 16 bit, scelta del migliore per
-validazione, pausa e ripresa. Il resto lo rifiuta. Manca `train_esr` nei metadati.
+What it does: HyperA2 (Lite, Full or both), mse and dual_file_esr losses, MRSTFT, Adam, 16-bit, choice of the best model by
+validation, pause and resume. Anything else is rejected. `train_esr` is missing from the metadata.
 
-## Compilare
+![Bolt training a parametric model: ESR curves of Full and Lite, speed and progress](docs/images/progress.gif)
 
-Serve l'SDK di Vulkan. Dopo il clone: `git submodule update --init --recursive`.
+## The screen
 
-- **Windows:** Visual Studio 2022 e LLVM (`C:\Program Files\LLVM`), poi `.\build.cmd`: il programma è in `build\bolt.exe`.
-- **Linux:** CMake, Ninja, clang o g++: `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build --target bolt`.
-  Se l'SDK non contiene il loader, indicare quello di sistema: `-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so.1`.
+Run `bolt train` in a terminal and it shows the training live; `bolt watch JOB` opens the same screen on a training started
+elsewhere. Drawing runs on its own thread, so training does not wait for it. Press `v` to change view:
 
-`loudness_input.wav`, accanto al programma, serve per i metadati di loudness: va spostato insieme a lui.
+| View | What it shows |
+|---|---|
+| `progress` | the ESR of every epoch, Full in blue and Lite in orange, with the best one marked |
+| `weights` | the weights that link each layer to the next: amber positive, blue negative, a white flash where they changed the most |
+| `map` | all the weights, one profile per layer: positive up, negative down |
+| `knobs` | a 220 Hz sine through the model as it is now, with volume and distortion: turn the knobs and see what changes |
+| `net` | the hypernetwork: from the knobs to the weights, and how much each layer moves |
 
-## Com'è fatto
+| `weights` | `map` |
+|---|---|
+| ![The weights view](docs/images/weights.gif) | ![The map view](docs/images/map.gif) |
+| **`knobs`** | **`net`** |
+| ![The knobs view](docs/images/knobs.gif) | ![The net view](docs/images/net.gif) |
 
-- `cli/bolt.cpp`: comandi e ciclo di addestramento. `cli/schermata.h`, `onda.h`, `sixel.h`: la schermata nel terminale.
-- `core/a2.h`: l'A2 sul backend di cpugrad. `core/gpu_a2.h`: sulla GPU, pesi scritti a ogni passo e gradienti riletti
-  (ordine dei file `.nam`); `Forward`/`Backward` e `Step` (passo intero in un solo invio).
-- `core/hypernet.h`: ipernetwork e Adam. `core/bolt_job.h`: `job.json`, il suo controllo, struttura del modello e pesi
-  iniziali. `core/job.h`: catture, WAV e il job di ParaNAM. `core/export.h`: `.pnam`, `.nam`, loudness e gain, checkpoint.
-  `core/control.h`: avanzamento e comandi (`progress.json`, `command.json`).
-- `deps/cpugrad`: fork di cpugrad, ramo `pnam`. Le differenze dall'originale: convergenza spettrale nella MRSTFT (tre
-  kernel in più), loss sulla forma d'onda, attivazioni a 16 bit.
+| Key | What it does |
+|---|---|
+| `v` | next view |
+| `i` | info about the job |
+| `p` | pause and resume |
+| `q` | stop (in `bolt watch`, just closes the screen) |
+| arrows | choose a knob and turn it, in `knobs` and `net` |
 
-**16 bit** (`half_precision`, spento di serie): attivazioni in fp16 e gradienti di strato in bf16, conti in fp32; ingresso,
-uscita, loss, spettri, pesi e Adam restano in fp32. Circa +45% su RX 7600 (125 → 182 it/s, Full + Lite). Serve
-`storageBuffer16BitAccess`. Il Lite a 16 bit non è ancora verificato.
+The pictures need a terminal with sixel images, such as a recent Windows Terminal, xterm or foot; elsewhere the screen is
+drawn with characters. When the output goes to a file, plain lines are printed instead. `PNAM_SCREEN=0` turns the screen off,
+`PNAM_SIXEL=0/1` chooses characters or images, `PNAM_VIEW=0..4` sets the starting view.
 
-**Job del ParaNAM Trainer** (`spec.json` + `fast-cpu-template.json`): si leggono ancora, anche per l'A2 statico, e scrivono
-nella cartella del job `member-0/model_parametric.pnam` (o `model.nam`), `pnam-resume.bin` e `resume-0.json`. Usare una copia
-del job. Vale anche la forma di prima, `bolt JOB --dati ...`.
+## Building
 
-## Prove
+You need the Vulkan SDK. After cloning: `git submodule update --init --recursive`.
+
+- **Windows:** Visual Studio 2022 and LLVM (`C:\Program Files\LLVM`), then `.\build.cmd`: the program is `build\bolt.exe`.
+- **Linux:** CMake, Ninja, clang or g++: `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build --target bolt`.
+  If the SDK does not include the loader, point to the system one: `-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so.1`.
+
+`loudness_input.wav`, next to the program, is needed for the loudness metadata: move it together with the program.
+
+## How it is made
+
+- `cli/bolt.cpp`: commands and training loop. `cli/screen.h`, `wave.h`, `sixel.h`: the screen in the terminal.
+- `core/a2.h`: the A2 on the cpugrad backend. `core/gpu_a2.h`: on the GPU, weights written at every step and gradients read
+  back (in the order of `.nam` files); `Forward`/`Backward` and `Step` (a whole step in a single submission).
+- `core/hypernet.h`: hypernetwork and Adam. `core/bolt_job.h`: `job.json`, its checks, model structure and initial weights.
+  `core/job.h`: captures, WAVs and ParaNAM Trainer's job. `core/export.h`: `.pnam`, `.nam`, loudness and gain, checkpoint.
+  `core/control.h`: progress and commands (`progress.json`, `command.json`).
+- `deps/cpugrad`: a fork of cpugrad, branch `pnam`. Differences from the original: spectral convergence in the MRSTFT (three
+  more kernels), waveform loss, 16-bit activations.
+
+**16-bit** (`half_precision`, off by default): fp16 activations and bf16 layer gradients, computed in fp32; input, output,
+loss, spectra, weights and Adam stay in fp32. About +45% on an RX 7600 (125 → 182 it/s, Full + Lite). It needs
+`storageBuffer16BitAccess`. The accuracy of Lite in 16-bit has not been verified yet.
+
+**ParaNAM Trainer jobs** (`spec.json` + `fast-cpu-template.json`) can be read too, also for the static A2. They write
+`member-0/model_parametric.pnam` (or `model.nam`), `pnam-resume.bin` and `resume-0.json` in the job folder. Use a copy of the
+job.
+
+## Tests
 
 ```
-python tests/check_job.py build/bolt.exe               # formato, pesi iniziali, errori: senza scheda
-python tests/check_job.py build/bolt.exe --addestra    # un addestramento di pochi secondi
+python tests/check_job.py build/bolt.exe            # format, initial weights, errors: no GPU needed
+python tests/check_job.py build/bolt.exe --train    # a training of a few seconds
 ```
 
-- Contro il ParaNAM Trainer (col suo Python): `compare_engine.py` con `a2_step` (kernel), `compare_train.py` (gradienti e
-  parametri), `compare_export.py` (loudness e gain), `make_static_job.py` (job statico da una coppia di WAV).
-- `a2_bench`: it/s. `guarda.py NOME=FILE.log ...`: segue dal vivo un confronto tra trainer.
-- Nei programmi di prova `PNAM_16BIT=1` accende i 16 bit.
+- Against ParaNAM Trainer (with its Python): `compare_engine.py` with `a2_step` (kernels), `compare_train.py` (gradients and
+  parameters), `compare_export.py` (loudness and gain), `make_static_job.py` (a static job from a pair of WAVs).
+- `a2_bench`: it/s. `watch_logs.py NAME=FILE.log ...`: follows a comparison between trainers live.
+- In the test programs `PNAM_16BIT=1` turns 16-bit on.

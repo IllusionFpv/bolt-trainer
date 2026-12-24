@@ -1,5 +1,5 @@
-// dual_step [PASSI]: un passo intero con il batch su un dispositivo solo contro diviso in due (stessa scheda aperta due
-// volte, o due schede con PNAM_SECONDA=1): differenza dei gradienti sommati e it/s.
+// dual_step [STEPS]: a whole step with the batch on one device against the batch split in two (same GPU opened
+// twice, or two GPUs with PNAM_SECOND=1): difference of the summed gradients and it/s.
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -57,7 +57,7 @@ static void Run(gpugrad::GpuDevice& first, gpugrad::GpuDevice& second, size_t st
         size_t starts[Batch];
         for (size_t& s : starts) s = pick(rand) * Frames;
         weights[step] += 1e-3f;
-        const double scale = step % 3 == 2 ? 1.3 : 1.0;    // anche registrando di nuovo
+        const double scale = step % 3 == 2 ? 1.3 : 1.0;    // also when recording again
         whole.Step(weights, starts, shift, scale, 0.0005, g);
         split(starts, scale);
         double diff = 0, ref = 0;
@@ -69,7 +69,7 @@ static void Run(gpugrad::GpuDevice& first, gpugrad::GpuDevice& second, size_t st
         }
         worst = std::max(worst, std::sqrt(diff / ref));
     }
-    std::printf("%d canali%s: gradiente diviso contro intero, errore relativo peggiore %.2e\n", Channels, half ? " 16 bit" : "", worst);
+    std::printf("%d channels%s: split gradient against whole, worst relative error %.2e\n", Channels, half ? " 16 bit" : "", worst);
 
     for (int two = 0; two < 2; two++)
     {
@@ -84,7 +84,7 @@ static void Run(gpugrad::GpuDevice& first, gpugrad::GpuDevice& second, size_t st
             else whole.Step(weights, starts, shift, 1.0, 0.0005, g);
         }
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-        std::printf("%d canali, %s: %.1f it/s\n", Channels, two ? "diviso in due" : "intero", steps / seconds);
+        std::printf("%d channels, %s: %.1f it/s\n", Channels, two ? "split in two" : "whole", steps / seconds);
     }
 }
 
@@ -93,7 +93,7 @@ int main(int argc, char** argv)
     try
     {
         const size_t steps = argc > 1 ? std::stoul(argv[1]) : 300;
-        const int other = std::getenv("PNAM_SECONDA") ? 1 : 0;
+        const int other = std::getenv("PNAM_SECOND") ? 1 : 0;
         gpugrad::GpuDevice first(false, false, 0), second(false, false, other);
         for (int half = 0; half < 2; half++)
         {
@@ -103,7 +103,7 @@ int main(int argc, char** argv)
     }
     catch (const std::exception& e)
     {
-        std::fprintf(stderr, "errore: %s\n", e.what());
+        std::fprintf(stderr, "error: %s\n", e.what());
         return 1;
     }
 }

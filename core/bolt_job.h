@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Il job di Bolt (job.json, docs/job.md): controllo di tutte le voci, modello del .pnam e pesi iniziali.
-// Una chiave sconosciuta e' un errore; i problemi si raccolgono tutti invece di fermarsi al primo.
+// Bolt's job (job.json, docs/job.md): checks every entry, builds the .pnam model and the initial weights.
+// An unknown key is an error; problems are all collected instead of stopping at the first one.
 #pragma once
 
 #include <algorithm>
@@ -22,7 +22,7 @@ namespace pnam
 {
 constexpr int JobVersion = 1;
 
-// Job non valido o non supportato: un problema per riga
+// Invalid or unsupported job: one problem per line
 struct JobError : std::runtime_error
 {
     std::vector<std::string> problems;
@@ -31,14 +31,14 @@ struct JobError : std::runtime_error
 
     static std::string Join(const std::vector<std::string>& lines)
     {
-        std::string text = "job non valido";
+        std::string text = "invalid job";
         for (const std::string& line : lines)
             text += "\n  - " + line;
         return text;
     }
 };
 
-// ---- lettura con controllo
+// ---- checked reading
 
 class Checker
 {
@@ -47,28 +47,28 @@ public:
 
     void Say(const std::string& where, const std::string& what) { problems.push_back(where + ": " + what); }
 
-    // Un oggetto con queste chiavi e nessun'altra
+    // An object with these keys and no others
     bool Keys(const Json& value, const std::string& where, std::initializer_list<const char*> required, std::initializer_list<const char*> optional = {})
     {
         if (!value.is_object())
         {
-            Say(where, "deve essere un oggetto");
+            Say(where, "must be an object");
             return false;
         }
         bool complete = true;
         for (const char* key : required)
             if (!value.contains(key))
-                Say(where, std::string("manca \"") + key + "\""), complete = false;
+                Say(where, std::string("missing \"") + key + "\""), complete = false;
         for (const auto& [key, ignored] : value.items())
         {
             auto same = [&, name = key](const char* k) { return name == k; };
             if (std::none_of(required.begin(), required.end(), same) && std::none_of(optional.begin(), optional.end(), same))
-                Say(where, "chiave sconosciuta \"" + key + "\"");
+                Say(where, "unknown key \"" + key + "\"");
         }
         return complete;
     }
 
-    // Se la chiave manca vale fallback (di quelle obbligatorie si lamenta Keys)
+    // A missing key takes the fallback (Keys complains about the required ones)
     double Number(const Json& object, const char* key, const std::string& where, double fallback, double low, double high)
     {
         if (!object.contains(key))
@@ -77,7 +77,7 @@ public:
         const double number = value.is_number() ? value.get<double>() : NAN;
         if (!(number >= low && number <= high))
         {
-            Say(where + "." + key, "deve essere un numero fra " + Short(low) + " e " + Short(high));
+            Say(where + "." + key, "must be a number between " + Short(low) + " and " + Short(high));
             return fallback;
         }
         return number;
@@ -89,7 +89,7 @@ public:
         const double number = Number(object, key, where, (double)fallback, (double)low, (double)high);
         if (problems.size() == before && number != std::floor(number))
         {
-            Say(where + "." + key, "deve essere un numero intero");
+            Say(where + "." + key, "must be an integer");
             return fallback;
         }
         return (size_t)number;
@@ -101,7 +101,7 @@ public:
             return fallback;
         if (!object.at(key).is_boolean())
         {
-            Say(where + "." + key, "deve essere true o false");
+            Say(where + "." + key, "must be true or false");
             return fallback;
         }
         return object.at(key).get<bool>();
@@ -114,13 +114,13 @@ public:
             return fallback;
         const std::string text = object.at(key).is_string() ? object.at(key).get<std::string>() : "";
         if (text.empty())
-            Say(where + "." + key, "deve essere un testo non vuoto");
+            Say(where + "." + key, "must be a non-empty string");
         else if (choices.size() && std::none_of(choices.begin(), choices.end(), [&](const char* c) { return text == c; }))
         {
             std::string list;
             for (const char* choice : choices)
                 list += std::string(list.empty() ? "" : ", ") + choice;
-            Say(where + "." + key, "\"" + text + "\" non supportato (" + list + ")");
+            Say(where + "." + key, "\"" + text + "\" not supported (" + list + ")");
         }
         else
             return text;
@@ -135,20 +135,20 @@ public:
     }
 };
 
-// ---- modello
+// ---- model
 
-// La forma dell'A2 (la stessa di core/a2.h)
+// The shape of the A2 (the same as in core/a2.h)
 inline constexpr int A2Sizes[23] = { 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6 };
 inline constexpr int A2Steps[23] = { 1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239 };
 inline constexpr size_t A2Head = 16;
 inline constexpr size_t A2Channels[2] = { 3, 8 };    // Lite, Full
 
-// Un tensore della rete di base, nell'ordine del .nam
+// A tensor of the base network, in .nam order
 struct Tensor
 {
     std::string name;
-    size_t out = 0, rest = 0;    // rest = 1 per i bias
-    size_t fanIn = 0;            // ingressi di ogni uscita, per i pesi iniziali
+    size_t out = 0, rest = 0;    // rest = 1 for biases
+    size_t fanIn = 0;            // inputs of each output, for the initial weights
     bool bias = false;
 };
 
@@ -176,22 +176,22 @@ struct Hypernetwork
     std::vector<size_t> hidden;
     size_t rank = 4;
     std::string activation = "LeakyReLU";
-    bool dilated = false;    // modula anche le convoluzioni dilatate
+    bool dilated = false;    // also modulates the dilated convolutions
 };
 
 struct Model
 {
-    Json payload;    // il .pnam coi pesi iniziali
-    Json shapes;     // tensori dell'ipernetwork di ogni rete, come nel template di ParaNAM
+    Json payload;    // the .pnam with the initial weights
+    Json shapes;     // hypernetwork tensors of each network, as in ParaNAM's template
 };
 
-// Numeri uguali su ogni compilatore: le distribuzioni della libreria standard non lo sono
+// Same numbers on every compiler: the standard library's distributions do not guarantee that
 class Random
 {
 public:
     explicit Random(uint32_t seed) : engine(seed) {}
 
-    double Unit() { return (engine() >> 5) / 134217728.0; }    // [0, 1), 27 bit
+    double Unit() { return (engine() >> 5) / 134217728.0; }    // [0, 1), 27 bits
     float Uniform(double bound) { return (float)(bound * (2 * Unit() - 1)); }
     float Normal(double deviation)
     {
@@ -203,7 +203,7 @@ private:
     std::mt19937 engine;
 };
 
-// Le manopole come stanno nel .pnam
+// The controls as they appear in the .pnam
 inline Json ExportControls(const Json& controls)
 {
     Json params = Json::array();
@@ -239,9 +239,9 @@ inline Json ExportControls(const Json& controls)
     return params;
 }
 
-// Struttura e pesi iniziali. Regole di ParaNAM: base e strati nascosti uniformi in +-1/sqrt(ingressi) (come PyTorch), ultimo
-// strato dell'ipernetwork a zero, ancora normale (0,01) su metà dei componenti a basso rango, così il prodotto parte da zero
-// ma il gradiente arriva a entrambi i fattori.
+// Structure and initial weights. ParaNAM's rules: base and hidden layers uniform in +-1/sqrt(inputs) (like PyTorch), last
+// hypernetwork layer at zero, normal anchor (0.01) on half of the low-rank components, so the product starts from zero
+// but the gradient reaches both factors.
 inline Model BuildModel(const Json& controls, const Json& metadata, const Hypernetwork& hyper, double headScale, int sampleRate, uint32_t seed)
 {
     const Json params = ExportControls(controls);
@@ -350,7 +350,7 @@ inline uint64_t Fingerprint(const Json& value)
     return hash ? hash : 1;
 }
 
-// La cartella del job, o il file job.json
+// The job folder, or the job.json file
 inline bool IsBoltJob(const fs::path& path)
 {
     return fs::is_regular_file(path) || fs::exists(path / "job.json");
@@ -364,7 +364,7 @@ inline fs::path JobDir(const fs::path& path)
 class BoltJobReader
 {
 public:
-    // read = false: solo il controllo (dei WAV di addestramento guarda l'intestazione, non i campioni)
+    // read = false: check only (looks at the header of the training WAVs, not at the samples)
     static Job Load(const fs::path& path, const fs::path& dataDir, bool read)
     {
         BoltJobReader reader(path, dataDir);
@@ -394,12 +394,12 @@ private:
         }
         if (!root.is_object() || root.value("format", Json()) != "bolt-job")
         {
-            check.Say("format", "deve essere \"bolt-job\"");
+            check.Say("format", "must be \"bolt-job\"");
             return;
         }
         if (root.value("version", Json()) != JobVersion)
         {
-            check.Say("version", "questo Bolt legge la versione " + std::to_string(JobVersion));
+            check.Say("version", "this Bolt reads version " + std::to_string(JobVersion));
             return;
         }
         job.native = true;
@@ -411,9 +411,9 @@ private:
         ReadModel(root.at("model"));
         job.metadata = root.value("metadata", Json::object());
         if (!job.metadata.is_object())
-            check.Say("metadata", "deve essere un oggetto");
+            check.Say("metadata", "must be an object");
 
-        const bool sound = check.problems.empty();    // senza manopole giuste le catture darebbero solo errori doppi
+        const bool sound = check.problems.empty();    // without valid controls the captures would only repeat the same errors
         if (sound)
             Assemble(root);
         ReadData(root.at("data"), root.at("controls"), read && sound, sound);
@@ -435,7 +435,7 @@ private:
         job.active[0] = widths.count("lite") != 0;
         job.active[1] = widths.count("full") != 0;
         if (widths.empty() || widths.size() != (size_t)job.active[0] + job.active[1])
-            check.Say("model.widths", "lista con \"lite\", \"full\" o tutte e due");
+            check.Say("model.widths", "must be a list with \"lite\", \"full\" or both");
 
         const Json& h = model.at("hypernetwork");
         if (!check.Keys(h, "model.hypernetwork", { "hidden", "rank" }, { "activation", "dilated_convolutions" }))
@@ -451,14 +451,14 @@ private:
                 else
                     good = false;
         if (!good)
-            check.Say("model.hypernetwork.hidden", "lista di larghezze (numeri interi da 1 a 4096)");
+            check.Say("model.hypernetwork.hidden", "must be a list of layer sizes (integers from 1 to 4096)");
     }
 
     void ReadControls(const Json& controls)
     {
         if (!controls.is_array() || controls.empty())
         {
-            check.Say("controls", "lista con almeno una manopola");
+            check.Say("controls", "must be a list with at least one control");
             return;
         }
         std::set<std::string> names;
@@ -475,7 +475,7 @@ private:
                 continue;
             const std::string name = check.Text(control, "name", where, "");
             if (!name.empty() && !names.insert(name).second)
-                check.Say(where, "nome doppio \"" + name + "\"");
+                check.Say(where, "duplicate name \"" + name + "\"");
             if (!name.empty())
                 where += " (" + name + ")";
             if (control.contains("index"))
@@ -489,14 +489,14 @@ private:
                         if (position.is_string())
                             positions.insert(position.get<std::string>());
                 if (positions.size() < 2 || positions.size() != control.at("positions").size())
-                    check.Say(where + ".positions", "almeno due nomi diversi");
+                    check.Say(where + ".positions", "at least two different names");
                 else
                     Position(control.at("default"), control, where + ".default");
                 continue;
             }
             const double low = check.Number(control, "min", where, 0, -1e9, 1e9), high = check.Number(control, "max", where, 1, -1e9, 1e9);
             if (!(low < high))
-                check.Say(where, "min deve essere minore di max");
+                check.Say(where, "min must be less than max");
             else
                 check.Number(control, "default", where, low, low, high);
             if (control.contains("step") && !control.at("step").is_null())
@@ -504,7 +504,7 @@ private:
         }
     }
 
-    // Nome o numero di una posizione dell'interruttore
+    // Name or number of a switch position
     void Position(const Json& value, const Json& control, const std::string& where)
     {
         const Json& positions = control.at("positions");
@@ -512,7 +512,7 @@ private:
             : value.is_number() && value.get<double>() == std::floor(value.get<double>()) && value.get<double>() >= 0
                 && value.get<double>() < (double)positions.size();
         if (!good)
-            check.Say(where, value.dump() + " non e' una posizione dell'interruttore");
+            check.Say(where, value.dump() + " is not a position of the switch");
     }
 
     void ReadTraining(const Json& t)
@@ -556,7 +556,7 @@ private:
         job.waveform = waveform;
         job.mrstftWeight = check.Number(loss, "spectral_weight", where, 0, 0, 1e6);
         if (job.mrstftWeight > 0 && job.frames <= 1024)
-            check.Say("training.window", "con la loss spettrale servono piu' di 1024 campioni");
+            check.Say("training.window", "the spectral loss needs more than 1024 samples");
         job.preEmphasis = check.Number(loss, "pre_emphasis", where, job.preEmphasis, 0, 1);
         job.rawWeight = check.Number(loss, "raw_weight", where, 1, 0, 1e6);
         job.floorDb = check.Number(loss, "floor_db", where, 30, 0, 300);
@@ -566,7 +566,7 @@ private:
         job.advanced = t;
     }
 
-    // Modello, pesi e impronte, a voci controllate
+    // Model, weights and fingerprints, once the entries are checked
     void Assemble(const Json& root)
     {
         const Json& data = root.at("data");
@@ -581,7 +581,7 @@ private:
             const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             Json& weights = model.payload["weights"];
             if (bytes.size() != weights.size() * sizeof(float))
-                check.Say("training.initial_weights", path.string() + ": servono " + std::to_string(weights.size()) + " float32");
+                check.Say("training.initial_weights", path.string() + ": needs " + std::to_string(weights.size()) + " float32");
             else
             {
                 Vector values(weights.size());
@@ -594,7 +594,7 @@ private:
         job.shapes = std::move(model.shapes);
         job.payload = std::move(model.payload);
 
-        // Quello che la ripresa non puo' cambiare: la rete coi suoi ingressi, scritta sempre allo stesso modo
+        // What resuming cannot change: the network with its inputs, always written the same way
         Json network = job.payload.at("config");
         for (Json& p : network["params"])
             p.erase("index"), p.erase("step"), p.erase("default");
@@ -610,10 +610,10 @@ private:
             return;
         const std::string named = check.Text(data, "folder", "data", "."), input = check.Text(data, "input", "data", "");
         if (folder.empty())
-            folder = JobDir(file) / fs::u8path(named);    // un percorso assoluto resta tale
+            folder = JobDir(file) / fs::u8path(named);    // an absolute path stays as it is
         if (!fs::is_directory(folder))
         {
-            check.Say("data.folder", "cartella non trovata: " + folder.string());
+            check.Say("data.folder", "folder not found: " + folder.string());
             sound = false;
         }
 
@@ -626,7 +626,7 @@ private:
             const Json& rows = data.at(split);
             if (!rows.is_array() || rows.empty())
             {
-                check.Say("data." + split, "lista con almeno una cattura");
+                check.Say("data." + split, "must be a list with at least one capture");
                 continue;
             }
             for (size_t i = 0; i < rows.size(); i++)
@@ -646,7 +646,7 @@ private:
                 row["y_scale"] = check.Number(item, "output_scale", where, 1, -1e6, 1e6);
                 row["delay"] = check.Number(item, "delay", where, 0, -1e6, 1e6);
                 if (row["delay"].get<double>() != std::floor(row["delay"].get<double>()))
-                    check.Say(where + ".delay", "deve essere un numero intero di campioni");
+                    check.Say(where + ".delay", "must be a whole number of samples");
                 const bool mute = check.Flag(item, "mute", where, false);
                 if (sound)
                     Settings(item.at("controls"), controls, where);
@@ -670,25 +670,25 @@ private:
             }
         }
         if (check.problems.empty() && useful == 0)
-            check.Say("data.validation", "tutte mute: nessun ESR da misurare, e senza ESR non si sceglie nessun modello");
+            check.Say("data.validation", "all silent: there is no ESR to measure, and without an ESR no model can be chosen");
         job.validationSignature = Fingerprint(seen);
     }
 
-    // Controlla una cattura e, se read, la carica. Torna 1 per una validazione che suona
+    // Checks a capture and, if read, loads it. Returns 1 for a validation that is not silent
     size_t Add(const Json& row, bool training, bool mute, bool read, const std::string& where)
     {
         const WavInfo x = ProbeWav(fs::u8path(row.at("x_path").get<std::string>())), y = ProbeWav(fs::u8path(row.at("y_path").get<std::string>()));
         const size_t before = check.problems.size();
         for (const WavInfo* info : { &x, &y })
         {
-            const std::string which = info == &x ? "ingresso: " : "cattura: ";
+            const std::string which = info == &x ? "input: " : "capture: ";
             if (!info->Readable())
-                check.Say(where, which + "serve un WAV mono a 16, 24, 32 bit o float 32");
+                check.Say(where, which + "needs a mono WAV, 16, 24, 32-bit or 32-bit float");
             if (info->rate != (uint32_t)job.sampleRate)
-                check.Say(where, which + std::to_string(info->rate) + " Hz invece di " + std::to_string(job.sampleRate));
+                check.Say(where, which + std::to_string(info->rate) + " Hz instead of " + std::to_string(job.sampleRate));
         }
         if (x.frames != y.frames)
-            check.Say(where, "ingresso e cattura di lunghezza diversa (" + std::to_string(x.frames) + " e " + std::to_string(y.frames) + " campioni)");
+            check.Say(where, "input and capture have different lengths (" + std::to_string(x.frames) + " and " + std::to_string(y.frames) + " samples)");
         if (check.problems.size() != before)
             return 0;
 
@@ -699,14 +699,14 @@ private:
             const long long windows = std::max<long long>(0, length - (long long)ReceptiveField) / (long long)job.frames;
             if (windows < (long long)job.batch)
             {
-                check.Say(where, "troppo corta: " + std::to_string(windows) + " finestre, meno di un batch (" + std::to_string(job.batch)
-                    + "), non verrebbe mai usata");
+                check.Say(where, "too short: " + std::to_string(windows) + " windows, less than a batch (" + std::to_string(job.batch)
+                    + "), it would never be used");
                 return 0;
             }
         }
         else if (length <= (long long)ReceptiveField)
         {
-            check.Say(where, "piu' corta del campo ricettivo (" + std::to_string(ReceptiveField) + " campioni)");
+            check.Say(where, "shorter than the receptive field (" + std::to_string(ReceptiveField) + " samples)");
             return 0;
         }
         if (training && !read)
@@ -732,18 +732,18 @@ private:
         const Json& range = object.at(key);
         auto good = [](const Json& v) { return v.is_null() || (v.is_number() && std::isfinite(v.get<double>())); };
         if (!range.is_array() || range.size() != 2 || !good(range[0]) || !good(range[1]))
-            check.Say(where + "." + key, "due valori in secondi [inizio, fine], o null");
+            check.Say(where + "." + key, "must be two values in seconds [start, end], or null");
         else
             row["start_seconds"] = range[0], row["stop_seconds"] = range[1];
         return row;
     }
 
-    // Una posizione delle manopole: tutte, nessuna in piu', dentro le corse
+    // One setting of the controls: all of them, no extra ones, within their ranges
     void Settings(const Json& values, const Json& controls, const std::string& where)
     {
         if (!values.is_object())
         {
-            check.Say(where + ".controls", "deve essere un oggetto");
+            check.Say(where + ".controls", "must be an object");
             return;
         }
         size_t known = 0;
@@ -752,7 +752,7 @@ private:
             const std::string name = control.at("name");
             if (!values.contains(name))
             {
-                check.Say(where + ".controls", "manca \"" + name + "\"");
+                check.Say(where + ".controls", "missing \"" + name + "\"");
                 continue;
             }
             known++;
@@ -764,7 +764,7 @@ private:
         if (known != values.size())
             for (const auto& [name, value] : values.items())
                 if (std::none_of(controls.begin(), controls.end(), [&, n = name](const Json& c) { return c.at("name") == n; }))
-                    check.Say(where + ".controls", "manopola sconosciuta \"" + name + "\"");
+                    check.Say(where + ".controls", "unknown control \"" + name + "\"");
     }
 
     static std::string Utf8Path(const fs::path& path)
@@ -781,7 +781,7 @@ private:
     Job job;
 };
 
-// Il job in una cartella: di Bolt se c'e' job.json, altrimenti del ParaNAM Trainer
+// The job in a folder: Bolt's if there is a job.json, otherwise ParaNAM Trainer's
 inline Job LoadJob(const fs::path& path, const fs::path& dataDir)
 {
     return IsBoltJob(path) ? BoltJobReader::Load(path, dataDir, true) : LoadParanamJob(path, dataDir);

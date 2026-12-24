@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// L'uscita dell'A2 calcolata sul processore, dai pesi nell'ordine .nam: serve solo a disegnarla nella schermata (poche
-// migliaia di campioni, senza toccare la scheda).
+// The A2's output computed on the CPU, from the weights in .nam order: only used to draw it on the screen (a few
+// thousand samples, without touching the GPU).
 #pragma once
 
 #include <cstddef>
@@ -13,10 +13,10 @@ namespace pnam
 inline constexpr int WaveKernels[23] = { 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6 };
 inline constexpr int WaveDilations[23] = { 1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239 };
 
-// Prima di x c'è silenzio, e la rete ci si assesta sopra (coi bias la risposta allo zero non è zero), come sulla scheda
+// Before x there is silence, and the network settles on it (with the biases, the response to zero is not zero), as on the GPU
 inline std::vector<float> Wave(const std::vector<float>& weights, int channels, float headScale, const std::vector<float>& signal)
 {
-    constexpr size_t Warmup = 6346;    // il campo ricettivo
+    constexpr size_t Warmup = 6346;    // the receptive field
     std::vector<float> x(Warmup, 0.0f);
     x.insert(x.end(), signal.begin(), signal.end());
     using Rows = Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
@@ -32,7 +32,7 @@ inline std::vector<float> Wave(const std::vector<float>& weights, int channels, 
     for (size_t layer = 0; layer < 23; layer++)
     {
         const int kernel = WaveKernels[layer], dilation = WaveDilations[layer];
-        const float* conv = w;    // (uscita, ingresso, k): k = kernel - 1 è il campione di adesso
+        const float* conv = w;    // (output, input, k): k = kernel - 1 is the current sample
         w += c * c * kernel;
         const Eigen::Map<const Eigen::VectorXf> bias(w, c);
         w += c;

@@ -1,8 +1,8 @@
-"""Passi di addestramento di bolt contro il worker nativo del ParaNAM Trainer, sugli stessi batch del job vero.
+"""Training steps of bolt against ParaNAM Trainer's native worker, on the same batches of a real job.
 
-Confronta i gradienti dei parametri al primo passo e i parametri dopo tutti i passi (loss, ipernetwork, Adam e
-andamento del passo). Col Python del trainer:
-  python compare_train.py PERCORSO/bolt.exe JOB DATI
+Compares the gradients of the parameters at the first step and the parameters after all the steps (loss, hypernetwork,
+Adam and learning rate schedule). With the trainer's Python:
+  python compare_train.py PATH/bolt.exe JOB DATA
 """
 
 import json
@@ -18,7 +18,7 @@ from paranam.fast_cpu_training import Model, active_adam_views, controls, optimi
 from paranam.vulkan_model import VulkanA2
 
 RF = 6346
-STEPS = 8  # catture diverse; poi alcune ripetute
+STEPS = 8  # different captures; then some repeated
 
 
 def relative(a, b):
@@ -44,7 +44,7 @@ def main(exe: str, job: str, data_dir: str) -> int:
         mark = slice(*(None if row.get(k) is None else round(rate * row[k]) for k in ("start_seconds", "stop_seconds")))
         assert not row.get("delay")
         x, y = x[mark], y[mark]
-        if static:  # come il worker: uscita a -18 dBFS
+        if static:  # like the worker: output at -18 dBFS
             y = y * float(10**(-18/20) / np.sqrt(np.mean(y**2, dtype=np.float64)))
         return x, y, controls(row, specs)
 
@@ -54,8 +54,8 @@ def main(exe: str, job: str, data_dir: str) -> int:
                                  learning.get("dual_pre_emphasis", .85), learning.get("dual_floor_db", 30.))
     rng = np.random.default_rng(7)
     picks = [int(i) for i in rng.choice(len(spec["data"]["train"]), STEPS - 1, replace=static)]
-    picks.append(min(synthetic) if synthetic else 0)  # anche una muta sintetica, se c'è
-    # catture già viste, con altre finestre: bolt riusa i comandi registrati per la cattura
+    picks.append(min(synthetic) if synthetic else 0)  # a synthetic silent one too, if there is any
+    # captures already seen, with other windows: bolt reuses the commands recorded for the capture
     picks += [picks[0], picks[-1], picks[1], picks[0]]
     batches = []
     for index in picks:
@@ -93,15 +93,15 @@ def main(exe: str, job: str, data_dir: str) -> int:
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         (d / "batches.txt").write_text("".join(f"{i} {' '.join(map(str, at))}\n" for i, at in batches), "utf-8")
-        subprocess.run([exe, str(job), "--dati", str(data_dir), "--check", str(d)], check=True)
+        subprocess.run([exe, str(job), "--data", str(data_dir), "--check", str(d)], check=True)
         grad = np.fromfile(d / "grad1.f32", np.float32).astype(np.float64)
         ours = np.fromfile(d / "params.f32", np.float32).astype(np.float64)
 
     g, moved = relative(grad, first), relative(ours - start, theirs - start)
-    print(f"{len(first)} parametri | gradienti al primo passo: {g:.2e} | spostamento dei parametri dopo {len(batches)} passi: {moved:.2e}")
-    # Adam porta ogni parametro a passi quasi uguali: i gradienti vicini a zero cambiano segno per il solo arrotondamento
+    print(f"{len(first)} parameters | gradients at the first step: {g:.2e} | movement of the parameters after {len(batches)} steps: {moved:.2e}")
+    # Adam moves every parameter by almost equal steps: gradients close to zero change sign just from rounding
     return int(g > 1e-2 or moved > 0.1)
 
 
 if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:4]))
+    sys.exit(main(str(Path(sys.argv[1]).resolve()), *sys.argv[2:4]))

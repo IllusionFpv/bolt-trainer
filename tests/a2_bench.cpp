@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// a2_bench [PASSI]: it/s del passo intero (pesi nuovi a ogni passo, batch 16, NY 8192, MSE + 0,0005 MRSTFT), con la
-// scala della loss fissa (comando GPU riusato) e diversa a ogni passo (comando registrato di nuovo, come tra catture).
+// a2_bench [STEPS]: it/s of the whole step (new weights every step, batch 16, NY 8192, MSE + 0.0005 MRSTFT), with a
+// fixed loss scale (GPU command reused) and one that changes every step (command recorded again, as between captures).
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -43,7 +43,7 @@ static void Run(gpugrad::GpuDevice& device, size_t steps)
             a2.Step(weights, batch, (uint32_t)(Samples + pnam::ReceptiveField), varying ? 1.0 + 1e-6 * (step % 7) : 1.0, 0.0005, gradient);
         }
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-        std::printf("%d canali, scala %s: %.1f it/s\n", Channels, varying ? "variabile" : "fissa", steps / seconds);
+        std::printf("%d channels, %s scale: %.1f it/s\n", Channels, varying ? "varying" : "fixed", steps / seconds);
     }
 }
 
@@ -58,7 +58,7 @@ int main(int argc, char** argv)
     }
     catch (const std::exception& e)
     {
-        std::fprintf(stderr, "errore: %s\n", e.what());
+        std::fprintf(stderr, "error: %s\n", e.what());
         return 1;
     }
 }

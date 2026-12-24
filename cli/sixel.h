@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Una tela a colori indicizzati e la sua codifica sixel (immagini nel terminale), per la schermata.
+// A canvas with indexed colors and its sixel encoding (images in the terminal), for the screen.
 #pragma once
 
 #include <algorithm>
@@ -12,7 +12,7 @@
 
 namespace pnam::sixel
 {
-// I colori: 0 = sfondo del terminale, poi quelli fissi e tre sfumature dallo sfondo (blu, arancione, chiaro)
+// The colors: 0 = terminal background, then the fixed ones and three ramps from the background (blue, orange, light)
 enum Colour : uint8_t { Back, Dim, Grey, White, Blue, Orange, Yellow, Cyan, Dark, Light, BlueRamp = 10, OrangeRamp = 26, LightRamp = 42,
     CyanRamp = 58, VioletRamp = 74, AmberRamp = 90 };
 constexpr int Steps = 16, Colours = 106;
@@ -34,7 +34,7 @@ inline Palette MakePalette(std::array<int, 3> back)
     return p;
 }
 
-// Il colore di una sfumatura, t da 0 (sfondo) a 1
+// A color of a ramp, t from 0 (background) to 1
 inline uint8_t Ramp(int first, double t)
 {
     return (uint8_t)(first + (int)std::lround(std::clamp(t, 0.0, 1.0) * (Steps - 1)));
@@ -69,7 +69,7 @@ public:
                     Set(cx + x, cy + y, c);
     }
 
-    // dash > 0: tratteggiata (dash pieni, dash vuoti); phase la fa scorrere
+    // dash > 0: dashed (dash on, dash off); phase makes it scroll
     void Line(int x0, int y0, int x1, int y1, uint8_t c, int thick = 1, int dash = 0)
     {
         const int steps = std::max({ std::abs(x1 - x0), std::abs(y1 - y0), 1 });
@@ -82,7 +82,7 @@ public:
         }
     }
 
-    // Disco dal bordo sfumato, in una sfumatura; strength = quanto è acceso il centro
+    // Soft-edged disc, in one ramp; strength = how bright the center is
     void Dot(double cx, double cy, double r, int ramp, double strength)
     {
         for (int y = (int)(cy - r - 1); y <= (int)(cy + r + 1); y++)
@@ -94,7 +94,7 @@ public:
             }
     }
 
-    // Pallina: alone, corpo e un riflesso in alto a sinistra
+    // Ball: halo, body and a highlight at the top left
     void Ball(double cx, double cy, double r, int ramp, double strength)
     {
         Dot(cx, cy, r * 1.7, ramp, 0.18 * strength);
@@ -102,7 +102,7 @@ public:
         Dot(cx - r * 0.3, cy - r * 0.3, r * 0.3, LightRamp, 0.45 + 0.4 * strength);
     }
 
-    // Curva che parte e arriva orizzontale, di spessore circa 1,4
+    // Curve that starts and ends horizontal, about 1.4 thick
     void Curve(double x0, double y0, double x1, double y1, int ramp, double strength)
     {
         const int steps = (int)(std::abs(x1 - x0) + std::abs(y1 - y0)) + 1;
@@ -121,7 +121,7 @@ public:
         y = u * u * u * y0 + 3 * u * u * t * y0 + 3 * u * t * t * y1 + t * t * t * y1;
     }
 
-    // Accende un pixel: sopra la stessa sfumatura vince la più forte
+    // Lights a pixel: within the same ramp the stronger one wins
     void Glow(int x, int y, int ramp, double strength)
     {
         if (x < 0 || y < 0 || x >= width || y >= height)
@@ -150,7 +150,7 @@ public:
                     out += ";" + std::to_string((v * 100 + 127) / 255);
             }
 
-        // una fascia di 6 righe per volta, un colore dopo l'altro
+        // one band of 6 rows at a time, one color after the other
         std::vector<uint8_t> masks((size_t)Colours * width);
         for (int top = 0; top < height; top += 6)
         {

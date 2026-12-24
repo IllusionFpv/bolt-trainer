@@ -1,10 +1,10 @@
-"""Il job di Bolt (job.json, docs/job.md): modello, pesi iniziali e controlli. Senza scheda, solo Python di serie.
+"""Bolt's job (job.json, docs/job.md): model, initial weights and checks. No GPU, standard library only.
 
-  python check_job.py PERCORSO/bolt.exe [TEMPLATE.json ...]
-  python check_job.py PERCORSO/bolt.exe --addestra       un addestramento minuscolo sulla scheda (pochi secondi): fine,
-                                                         ripresa, validazioni cambiate, rete cambiata, errore
-TEMPLATE.json = {"model": model.json, "template": fast-cpu-template.json} di ParaNAM: il modello scritto da Bolt per le stesse
-manopole e la stessa rete deve essere uguale, pesi a parte.
+  python check_job.py PATH/bolt.exe [TEMPLATE.json ...]
+  python check_job.py PATH/bolt.exe --train       a tiny training on the GPU (a few seconds): finish, resume, changed
+                                                  validations, changed network, error
+TEMPLATE.json = {"model": model.json, "template": fast-cpu-template.json} from ParaNAM Trainer: the model written by Bolt for
+the same controls and the same network must be equal, apart from the weights.
 """
 
 import array
@@ -31,8 +31,8 @@ def write_wav(path: Path, samples, rate=RATE, channels=1) -> None:
 
 
 def make_job(folder: Path) -> dict:
-    """Un job piccolo e completo: due manopole (una e' un interruttore), tre catture da 1,5 s."""
-    data = folder / "dati"
+    """A small, complete job: two controls (one is a switch), three captures of 1.5 s."""
+    data = folder / "data"
     data.mkdir(parents=True)
     rng = random.Random(1)
     x = [0.0]
@@ -42,7 +42,7 @@ def make_job(folder: Path) -> dict:
     for name, gain in (("a", 1.0), ("b", 3.0), ("v", 2.0), ("w", 2.5)):
         write_wav(data / f"{name}.wav", [0.5 * math.tanh(gain * v) for v in x])
     write_wav(data / "zero.wav", [0.0] * len(x))
-    write_wav(data / "corta.wav", x[:5000])
+    write_wav(data / "short.wav", x[:5000])
     write_wav(data / "stereo.wav", x, channels=2)
     write_wav(data / "44.wav", x, rate=44100)
     rate = {"start": 0.004, "factor": 0.994, "every": 20.5}
@@ -50,13 +50,13 @@ def make_job(folder: Path) -> dict:
         "format": "bolt-job", "version": 1,
         "model": {"type": "hyper-a2", "widths": ["lite", "full"], "hypernetwork": {"hidden": [8], "rank": 2}},
         "controls": [{"name": "Gain", "type": "knob", "min": 0, "max": 10, "default": 5},
-                     {"name": "Modo", "type": "switch", "positions": ["uno", "due", "tre"], "default": "due"}],
-        "metadata": {"name": "Prova"},
-        "data": {"folder": "dati", "input": "input.wav",
-                 "train": [{"file": "a.wav", "controls": {"Gain": 1, "Modo": "uno"}},
-                           {"file": "b.wav", "controls": {"Gain": 9, "Modo": 2}},
-                           {"file": "zero.wav", "controls": {"Gain": 0, "Modo": "uno"}, "mute": True}],
-                 "validation": [{"file": "v.wav", "controls": {"Gain": 5, "Modo": "due"}, "range": [-0.5, None]}]},
+                     {"name": "Mode", "type": "switch", "positions": ["one", "two", "three"], "default": "two"}],
+        "metadata": {"name": "Test"},
+        "data": {"folder": "data", "input": "input.wav",
+                 "train": [{"file": "a.wav", "controls": {"Gain": 1, "Mode": "one"}},
+                           {"file": "b.wav", "controls": {"Gain": 9, "Mode": 2}},
+                           {"file": "zero.wav", "controls": {"Gain": 0, "Mode": "one"}, "mute": True}],
+                 "validation": [{"file": "v.wav", "controls": {"Gain": 5, "Mode": "two"}, "range": [-0.5, None]}]},
         "training": {"epochs": 2, "batch": 4, "window": 2048, "network_rate": rate, "hypernetwork_rate": dict(rate, start=0.001),
                      "weight_decay": 4e-5, "clip": 1.0,
                      "loss": {"waveform": "dual_file_esr", "pre_emphasis": 0, "raw_weight": 1, "floor_db": 80, "scale": 1,
@@ -67,44 +67,44 @@ def run(exe, *args):
     return subprocess.run([exe, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
 
 
-# nome, modifica al job, parole che il problema deve contenere
+# name, change to the job, words the problem must contain
 BROKEN = [
-    ("chiave sconosciuta", lambda j: j["training"].update(snr_weight=1), ["training", "snr_weight"]),
-    ("chiave sconosciuta nella rete", lambda j: j["model"]["hypernetwork"].update(mode="full"), ["mode"]),
-    ("versione", lambda j: j.update(version=2), ["version"]),
-    ("formato", lambda j: j.update(format="altro"), ["format"]),
-    ("manca una voce", lambda j: j["training"].pop("epochs"), ["manca", "epochs"]),
-    ("epoche a zero", lambda j: j["training"].update(epochs=0), ["epochs"]),
-    ("batch non intero", lambda j: j["training"].update(batch=4.5), ["batch", "intero"]),
-    ("numero come testo", lambda j: j["training"].update(batch="4"), ["batch"]),
-    ("loss sconosciuta", lambda j: j["training"].update(loss={"waveform": "esr", "spectral_weight": 0}), ["esr"]),
-    ("mse coi parametri della doppia", lambda j: j["training"]["loss"].update(waveform="mse"), ["pre_emphasis"]),
-    ("finestra corta con la spettrale", lambda j: j["training"].update(window=1024), ["window"]),
-    ("larghezza", lambda j: j["model"].update(widths=["nano"]), ["widths"]),
-    ("larghezze vuote", lambda j: j["model"].update(widths=[]), ["widths"]),
-    ("min e max", lambda j: j["controls"][0].update(min=10), ["Gain", "min"]),
-    ("default fuori corsa", lambda j: j["controls"][0].update(default=11), ["Gain", "default"]),
-    ("default interruttore", lambda j: j["controls"][1].update(default="sei"), ["Modo", "sei"]),
-    ("nome doppio", lambda j: j["controls"][1].update(name="Gain"), ["doppio"]),
-    ("tipo di manopola", lambda j: j["controls"][0].update(type="slider"), ["slider"]),
-    ("manopola mancante", lambda j: j["data"]["train"][0]["controls"].pop("Gain"), ["train[0]", "Gain"]),
-    ("manopola in piu'", lambda j: j["data"]["train"][1]["controls"].update(Tono=1), ["train[1]", "Tono"]),
-    ("manopola fuori corsa", lambda j: j["data"]["train"][0]["controls"].update(Gain=12), ["train[0]", "Gain"]),
-    ("posizione inesistente", lambda j: j["data"]["train"][0]["controls"].update(Modo=3), ["Modo", "3"]),
-    ("muta tra le validazioni", lambda j: j["data"]["validation"][0].update(mute=True), ["validation[0]", "mute"]),
-    ("senza validazioni", lambda j: j["data"].update(validation=[]), ["validation"]),
-    ("validazioni tutte mute", lambda j: j["data"]["validation"][0].update(file="zero.wav"), ["validation", "mute"]),
-    ("validazione corta", lambda j: j["data"]["validation"][0].update(range=[-0.1, None]), ["validation[0]", "campo ricettivo"]),
-    ("cattura corta", lambda j: j["data"].update(train_range=[0, 0.25]), ["train[0]", "corta"]),
-    ("lunghezze diverse", lambda j: j["data"]["train"][0].update(file="corta.wav"), ["train[0]", "lunghezza"]),
+    ("unknown key", lambda j: j["training"].update(snr_weight=1), ["training", "snr_weight"]),
+    ("unknown key in the network", lambda j: j["model"]["hypernetwork"].update(mode="full"), ["mode"]),
+    ("version", lambda j: j.update(version=2), ["version"]),
+    ("format", lambda j: j.update(format="other"), ["format"]),
+    ("missing entry", lambda j: j["training"].pop("epochs"), ["missing", "epochs"]),
+    ("zero epochs", lambda j: j["training"].update(epochs=0), ["epochs"]),
+    ("batch not an integer", lambda j: j["training"].update(batch=4.5), ["batch", "integer"]),
+    ("number as text", lambda j: j["training"].update(batch="4"), ["batch"]),
+    ("unknown loss", lambda j: j["training"].update(loss={"waveform": "esr", "spectral_weight": 0}), ["esr"]),
+    ("mse with dual_file_esr parameters", lambda j: j["training"]["loss"].update(waveform="mse"), ["pre_emphasis"]),
+    ("short window with the spectral loss", lambda j: j["training"].update(window=1024), ["window"]),
+    ("width", lambda j: j["model"].update(widths=["nano"]), ["widths"]),
+    ("empty widths", lambda j: j["model"].update(widths=[]), ["widths"]),
+    ("min and max", lambda j: j["controls"][0].update(min=10), ["Gain", "min"]),
+    ("default out of range", lambda j: j["controls"][0].update(default=11), ["Gain", "default"]),
+    ("switch default", lambda j: j["controls"][1].update(default="six"), ["Mode", "six"]),
+    ("duplicate name", lambda j: j["controls"][1].update(name="Gain"), ["duplicate"]),
+    ("control type", lambda j: j["controls"][0].update(type="slider"), ["slider"]),
+    ("missing control", lambda j: j["data"]["train"][0]["controls"].pop("Gain"), ["train[0]", "Gain"]),
+    ("extra control", lambda j: j["data"]["train"][1]["controls"].update(Tone=1), ["train[1]", "Tone"]),
+    ("control out of range", lambda j: j["data"]["train"][0]["controls"].update(Gain=12), ["train[0]", "Gain"]),
+    ("unknown position", lambda j: j["data"]["train"][0]["controls"].update(Mode=3), ["Mode", "3"]),
+    ("mute in the validations", lambda j: j["data"]["validation"][0].update(mute=True), ["validation[0]", "mute"]),
+    ("no validations", lambda j: j["data"].update(validation=[]), ["validation"]),
+    ("all validations silent", lambda j: j["data"]["validation"][0].update(file="zero.wav"), ["validation", "silent"]),
+    ("short validation", lambda j: j["data"]["validation"][0].update(range=[-0.1, None]), ["validation[0]", "receptive field"]),
+    ("short capture", lambda j: j["data"].update(train_range=[0, 0.25]), ["train[0]", "short"]),
+    ("different lengths", lambda j: j["data"]["train"][0].update(file="short.wav"), ["train[0]", "length"]),
     ("stereo", lambda j: j["data"]["train"][0].update(file="stereo.wav"), ["mono"]),
-    ("frequenza", lambda j: j["data"]["train"][0].update(file="44.wav"), ["44100"]),
-    ("file che manca", lambda j: j["data"]["train"][0].update(file="nessuno.wav"), ["nessuno.wav"]),
-    ("cartella che manca", lambda j: j["data"].update(folder="altrove"), ["altrove"]),
-    ("pesi iniziali che mancano", lambda j: j["training"].update(initial_weights="pesi.f32"), ["pesi.f32"]),
-    ("dati non oggetto", lambda j: j.update(data=[]), ["data"]),
-    ("allenamento non oggetto", lambda j: j.update(training=3), ["training"]),
-    ("manopole non lista", lambda j: j.update(controls={}), ["controls"]),
+    ("sample rate", lambda j: j["data"]["train"][0].update(file="44.wav"), ["44100"]),
+    ("missing file", lambda j: j["data"]["train"][0].update(file="nowhere.wav"), ["nowhere.wav"]),
+    ("missing folder", lambda j: j["data"].update(folder="elsewhere"), ["elsewhere"]),
+    ("missing initial weights", lambda j: j["training"].update(initial_weights="weights.f32"), ["weights.f32"]),
+    ("data not an object", lambda j: j.update(data=[]), ["data"]),
+    ("training not an object", lambda j: j.update(training=3), ["training"]),
+    ("controls not a list", lambda j: j.update(controls={}), ["controls"]),
 ]
 
 
@@ -117,7 +117,7 @@ class Tests:
         self.count += 1
         if not good:
             self.failed += 1
-            print(f"NO  {name} {detail}")
+            print(f"FAIL  {name} {detail}")
 
 
 def differences(a, b, where=""):
@@ -129,7 +129,7 @@ def differences(a, b, where=""):
 
 
 def from_paranam(model: dict, base: dict) -> dict:
-    """Il job di Bolt con la rete e le manopole di un model.json."""
+    """Bolt's job with the network and the controls of a model.json."""
     job, config = copy.deepcopy(base), model["net"]["config"]
     hyper = config["hypernet"]
     controls = []
@@ -154,7 +154,7 @@ def from_paranam(model: dict, base: dict) -> dict:
 
 
 def check_weights(test, name, template):
-    """Pesi iniziali: limiti e ampiezza di ogni gruppo di tensori della rete di base, ultimo strato a zero, ancora."""
+    """Initial weights: bounds and spread of each group of base network tensors, last layer at zero, anchor."""
     weights = template["model"]["weights"]
     for sub, shapes in zip(template["model"]["config"]["submodels"], template["shapes"]):
         layer = sub["config"]["layers"][0]
@@ -166,40 +166,40 @@ def check_weights(test, name, template):
             groups.setdefault(group, []).extend(v * math.sqrt(fan) for v in weights[at:at + count])
             at += count
 
-        take("ingresso", c, 1)
+        take("input", c, 1)
         for k in layer["kernel_sizes"]:
             for group, count, fan in (("conv", c * c * k, c * k), ("bias", c, c * k), ("mixer", c, 1), ("1x1", c * c, c), ("bias", c, c)):
                 take(group, count, fan)
-        take("testa", 16 * c, 16 * c)
+        take("head", 16 * c, 16 * c)
         take("bias", 1, 16 * c)
         for group, values in groups.items():
             spread = math.sqrt(3 * sum(v * v for v in values) / len(values))
             test(f"{name} {sub['name']} {group}", max(map(abs, values)) <= 1.000001 and abs(spread - 1) < 4 / math.sqrt(len(values)), spread)
-        test(f"{name} {sub['name']} scala", abs(weights[at] - 0.01) < 1e-8)
+        test(f"{name} {sub['name']} scale", abs(weights[at] - 0.01) < 1e-8)
         at += 1
         for i, shape in enumerate(shapes):
             count = math.prod(shape)
             values = weights[at:at + count]
             at += count
             if i >= len(shapes) - 2:
-                test(f"{name} {sub['name']} ultimo strato", not any(values))
+                test(f"{name} {sub['name']} last layer", not any(values))
             else:
-                test(f"{name} {sub['name']} strato {i}", 0 < max(map(abs, values)) <= 1.000001 / math.sqrt(shapes[i - i % 2][1]))
+                test(f"{name} {sub['name']} layer {i}", 0 < max(map(abs, values)) <= 1.000001 / math.sqrt(shapes[i - i % 2][1]))
         pos = at
         for t in sub["config"]["hypernet"]["delta_map"]:
             if t["mode"] == "full":
-                test(f"{name} ancora piena", not any(weights[pos:pos + t["numel"]]))
+                test(f"{name} full anchor", not any(weights[pos:pos + t["numel"]]))
                 pos += t["numel"]
                 continue
             r, out, rest = t["rank"], t["out_features"], t["rest_features"]
             u, v = weights[pos:pos + out * r], weights[pos + out * r:pos + r * (out + rest)]
             pos += r * (out + rest)
             good = all(any(u[k::r]) == (k % 2 == 0) and any(v[k * rest:(k + 1) * rest]) == (k % 2 == 1) for k in range(r))
-            test(f"{name} ancora alternata {t['name']}", good)
+            test(f"{name} alternating anchor {t['name']}", good)
         anchor = [v for v in weights[at:pos] if v]
         spread = math.sqrt(sum(v * v for v in anchor) / len(anchor))
-        test(f"{name} ampiezza ancora", abs(spread / 0.01 - 1) < 4 / math.sqrt(2 * len(anchor)), spread)
-        test(f"{name} conto dei pesi", pos == sub["weight_offset"] + sub["weight_count"])
+        test(f"{name} anchor spread", abs(spread / 0.01 - 1) < 4 / math.sqrt(2 * len(anchor)), spread)
+        test(f"{name} weight count", pos == sub["weight_offset"] + sub["weight_count"])
 
 
 def reading(exe, templates) -> Tests:
@@ -214,14 +214,14 @@ def reading(exe, templates) -> Tests:
             r = run(exe, "check", folder, "--json")
             return r, json.loads(r.stdout) if r.stdout.startswith("{") else {"ok": None, "problems": [r.stderr]}
 
-        def model(job, name="modello.json"):
+        def model(job, name="written.json"):
             file.write_text(json.dumps(job), "utf-8")
-            r = run(exe, "train", file, "--modello", folder / name)
-            return json.loads((folder / name).read_text("utf-8")) if r.returncode == 0 else {"errore": r.stderr}
+            r = run(exe, "train", file, "--model", folder / name)
+            return json.loads((folder / name).read_text("utf-8")) if r.returncode == 0 else {"error": r.stderr}
 
         r, answer = check(good)
-        test("job buono", r.returncode == 0 and answer["ok"], answer)
-        test("cartella dei dati da comando", run(exe, "check", folder, "--data", folder / "dati").returncode == 0)
+        test("good job", r.returncode == 0 and answer["ok"], answer)
+        test("data folder from the command", run(exe, "check", folder, "--data", folder / "data").returncode == 0)
         for name, change, words in BROKEN:
             job = copy.deepcopy(good)
             change(job)
@@ -230,27 +230,27 @@ def reading(exe, templates) -> Tests:
             test(name, r.returncode == 3 and answer["ok"] is False and all(w in text for w in words), answer)
         both = copy.deepcopy(good)
         both["training"]["batch"], both["controls"][0]["min"], both["model"]["widths"] = 0, 10, []
-        test("problemi raccolti tutti", len(check(both)[1]["problems"]) >= 3)
-        file.write_text("{ non json", "utf-8")
-        test("json rotto", run(exe, "check", folder).returncode == 3)
-        for args in ((), ("train",), ("check", folder, "--epochs", "3"), ("train", folder, "--epochs", "x"), ("train", folder, "--boh", "1"),
+        test("all problems collected", len(check(both)[1]["problems"]) >= 3)
+        file.write_text("{ not json", "utf-8")
+        test("broken json", run(exe, "check", folder).returncode == 3)
+        for args in ((), ("train",), ("check", folder, "--epochs", "3"), ("train", folder, "--epochs", "x"), ("train", folder, "--what", "1"),
                      ("train", folder, "--gpus", "5"), ("train", folder, "--epochs")):
-            test(f"comando sbagliato {args[:1]}{args[2:]}", run(exe, *args).returncode == 2)
-        test("versione", run(exe, "--version").returncode == 0)
+            test(f"wrong command {args[:1]}{args[2:]}", run(exe, *args).returncode == 2)
+        test("version", run(exe, "--version").returncode == 0)
 
-        first, again = model(good), model(good, "altro.json")
-        test("stesso seme, stessi pesi", first == again and "model" in first, first.get("errore"))
+        first, again = model(good), model(good, "other.json")
+        test("same seed, same weights", first == again and "model" in first, first.get("error"))
         other = copy.deepcopy(good)
         other["training"]["seed"] = 1
-        test("altro seme, altri pesi", model(other)["model"]["weights"] != first["model"]["weights"])
-        check_weights(test, "prova", first)
+        test("other seed, other weights", model(other)["model"]["weights"] != first["model"]["weights"])
+        check_weights(test, "test", first)
 
         count = len(first["model"]["weights"])
         values = array.array("f", [i / count for i in range(count)])
-        (folder / "pesi.f32").write_bytes(values.tobytes())
+        (folder / "weights.f32").write_bytes(values.tobytes())
         given = copy.deepcopy(good)
-        given["training"]["initial_weights"] = "pesi.f32"
-        test("pesi iniziali da file", model(given)["model"]["weights"] == list(values))
+        given["training"]["initial_weights"] = "weights.f32"
+        test("initial weights from a file", model(given)["model"]["weights"] == list(values))
 
         for path in templates:
             source = json.loads(Path(path).read_text("utf-8"))
@@ -259,12 +259,12 @@ def reading(exe, templates) -> Tests:
             if "model" not in ours:
                 test(name, False, ours)
                 continue
-            test(f"{name}: numero di pesi", len(ours["model"]["weights"]) == len(theirs["model"]["weights"]))
+            test(f"{name}: number of weights", len(ours["model"]["weights"]) == len(theirs["model"]["weights"]))
             check_weights(test, name, ours)
             for t in (ours, theirs):
                 t["model"].pop("weights")
             found = differences(theirs["model"], ours["model"]) + differences(theirs["shapes"], ours["shapes"])
-            test(f"{name}: modello come ParaNAM", not found, found[:5])
+            test(f"{name}: model like ParaNAM", not found, found[:5])
     return test
 
 
@@ -281,50 +281,50 @@ def training(exe) -> Tests:
             return r, json.loads(progress.read_text("utf-8")) if progress.exists() else {}
 
         r, p = train()
-        test("addestramento", r.returncode == 0 and p.get("status") == "completed" and p.get("completed_epoch") == 2, r.stderr or p)
-        test("passi", p.get("global_step") == 2 * p.get("train_batches", 0) > 0, p.get("global_step"))
-        test("uscite", sorted(f.name for f in folder.iterdir()) == ["checkpoint.bin", "dati", "job.json", "model.pnam", "progress.json"],
+        test("training", r.returncode == 0 and p.get("status") == "completed" and p.get("completed_epoch") == 2, r.stderr or p)
+        test("steps", p.get("global_step") == 2 * p.get("train_batches", 0) > 0, p.get("global_step"))
+        test("outputs", sorted(f.name for f in folder.iterdir()) == ["checkpoint.bin", "data", "job.json", "model.pnam", "progress.json"],
              [f.name for f in folder.iterdir()])
         payload = json.loads(model.read_text("utf-8"))
-        test("metadati", payload["metadata"]["name"] == "Prova" and "loudness" in payload["metadata"]
+        test("metadata", payload["metadata"]["name"] == "Test" and "loudness" in payload["metadata"]
              and payload["metadata"]["training"]["recipe"]["batch"] == 4)
         best = p["best_esr"]
 
-        model.unlink()  # il modello migliore sta anche nel checkpoint
+        model.unlink()  # the best model is in the checkpoint too
         job["training"]["epochs"] = 3
         r, p = train()
-        test("ripresa", r.returncode == 0 and "Ripresa dall'epoca 2" in r.stdout and p["completed_epoch"] == 3 and model.exists(), r.stdout + r.stderr)
-        test("cronologia", [e["epoch"] for e in p["esr_history"]] == [1, 2, 3] and p["best_esr"] <= best)
+        test("resume", r.returncode == 0 and "Resumed from epoch 2" in r.stdout and p["completed_epoch"] == 3 and model.exists(), r.stdout + r.stderr)
+        test("history", [e["epoch"] for e in p["esr_history"]] == [1, 2, 3] and p["best_esr"] <= best)
 
-        job["data"]["validation"] = [{"file": "w.wav", "controls": {"Gain": 7, "Modo": "tre"}}]
+        job["data"]["validation"] = [{"file": "w.wav", "controls": {"Gain": 7, "Mode": "three"}}]
         r, p2 = train()
-        test("validazioni cambiate", "rimisurato" in r.stdout and r.returncode == 0, r.stdout + r.stderr)
+        test("changed validations", "measured again" in r.stdout and r.returncode == 0, r.stdout + r.stderr)
         again = json.loads(model.read_text("utf-8"))["metadata"]["training"]["validation_esr_full"]
-        test("ESR rimisurato", math.isfinite(again) and again != p["best_esr"], again)
+        test("ESR measured again", math.isfinite(again) and again != p["best_esr"], again)
 
         job["controls"][0]["max"] = 11
         r, p = train()
-        test("rete diversa rifiutata", r.returncode == 3 and p["status"] == "failed" and "error" in p, r.stderr)
+        test("different network rejected", r.returncode == 3 and p["status"] == "failed" and "error" in p, r.stderr)
         job["controls"][0]["max"] = 10
         job["training"]["epochs"] = 4
         r, p = train()
-        test("dopo l'errore riparte", r.returncode == 0 and p["status"] == "completed" and "error" not in p, r.stderr)
+        test("starts again after the error", r.returncode == 0 and p["status"] == "completed" and "error" not in p, r.stderr)
 
-        # una rete sola, 16 bit, da zero in un'altra cartella
-        other = Path(tmp) / "solo"
+        # a single network, 16-bit, from scratch in another folder
+        other = Path(tmp) / "single"
         job = make_job(other)
         job["model"]["widths"], job["training"]["half_precision"] = ["full"], True
         folder, file, progress = other, other / "job.json", other / "progress.json"
         r, p = train("--epochs", 1)
         payload = json.loads((other / "model.pnam").read_text("utf-8")) if r.returncode == 0 else {}
-        test("solo Full a 16 bit", payload.get("architecture") == "HyperWaveNet" and p["esr_history"][0]["lite"] is None, r.stderr)
+        test("Full only, 16-bit", payload.get("architecture") == "HyperWaveNet" and p["esr_history"][0]["lite"] is None, r.stderr)
     return test
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
-    program = str(Path(sys.argv[1]).resolve())  # Windows non lancia un percorso relativo con le barre /
-    result = training(program) if sys.argv[2:] == ["--addestra"] else reading(program, sys.argv[2:])
-    print(f"{result.count - result.failed} su {result.count}")
+    program = str(Path(sys.argv[1]).resolve())  # Windows does not start a relative path with forward slashes
+    result = training(program) if sys.argv[2:] == ["--train"] else reading(program, sys.argv[2:])
+    print(f"{result.count - result.failed} of {result.count}")
     raise SystemExit(int(result.failed > 0))

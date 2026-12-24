@@ -1,13 +1,13 @@
-# Crediti e licenze
+# Credits and licenses
 
-Bolt è distribuito con la GPL-3.0 (`LICENSE`). Usa o deriva da:
+Bolt is distributed under the GPL-3.0 (`LICENSE`). It uses or derives from:
 
-| Progetto | Cosa | Licenza |
+| Project | What | License |
 |---|---|---|
-| [cpugrad](https://github.com/mikeoliphant/cpugrad) di Mike Oliphant | motore di calcolo (cpugrad e gpugrad), in `deps/cpugrad` dal nostro [fork](https://github.com/IllusionFpv/cpugrad/tree/pnam), ramo `pnam` | MIT |
-| nam-cpu-trainer di Mike Oliphant | il modello A2 (`core/a2.h`) | GPL-3.0 |
-| [neural-amp-modeler](https://github.com/sdatkinson/neural-amp-modeler) di Steven Atkinson | formato `.nam`, calcolo di loudness e gain, `resources/loudness_input.wav` | MIT (`resources/LICENSE.neural-amp-modeler`) |
-| [neural-amp-modeler-parametric](https://github.com/phillipmself/neural-amp-modeler-parametric) di phillipmself | i NAM parametrici e HyperA2 | vedi il progetto |
-| [ParaNAM Trainer](https://github.com/DLC86/paranam-trainer) di DLC86 | formato `.pnam`, regole di addestramento e dei pesi iniziali, job che Bolt sa ancora leggere | MIT |
+| [cpugrad](https://github.com/mikeoliphant/cpugrad) by Mike Oliphant | compute engine (cpugrad and gpugrad), in `deps/cpugrad` from our [fork](https://github.com/IllusionFpv/cpugrad/tree/pnam), branch `pnam` | MIT |
+| nam-cpu-trainer by Mike Oliphant | the A2 model (`core/a2.h`) | GPL-3.0 |
+| [neural-amp-modeler](https://github.com/sdatkinson/neural-amp-modeler) by Steven Atkinson | `.nam` format, loudness and gain computation, `resources/loudness_input.wav` | MIT (`resources/LICENSE.neural-amp-modeler`) |
+| [neural-amp-modeler-parametric](https://github.com/phillipmself/neural-amp-modeler-parametric) by phillipmself | parametric NAMs and HyperA2 | see the project |
+| [ParaNAM Trainer](https://github.com/DLC86/paranam-trainer) by DLC86 | `.pnam` format, training and initial weight rules, jobs that Bolt can still read | MIT |
 
-Le dipendenze di cpugrad (NeuralAudio e le sue) hanno le loro licenze nelle rispettive cartelle.
+The dependencies of cpugrad (NeuralAudio and its own) have their licenses in their folders.

@@ -1,4 +1,4 @@
-# Bolt, trainer per i NAM parametrici. SPDX-License-Identifier: GPL-3.0-only
+# Bolt, a trainer for parametric NAMs. SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.19)
 project(bolt CXX)
 
@@ -30,5 +30,5 @@ target_link_libraries(dual_step PRIVATE pnam_core)
 
 add_executable(bolt cli/bolt.cpp)
 target_link_libraries(bolt PRIVATE pnam_core)
-# accanto al programma: lo stimolo per la loudness dei metadati
+# next to the program: the stimulus for the loudness in the metadata
 configure_file(resources/loudness_input.wav ${CMAKE_CURRENT_BINARY_DIR}/loudness_input.wav COPYONLY)

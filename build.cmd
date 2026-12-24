@@ -1,5 +1,5 @@
 @echo off
-rem Compila il trainer con clang-cl (LLVM) e Ninja di Visual Studio. Uso: build.cmd [CARTELLA_BUILD] (di serie build\ qui accanto)
+rem Builds Bolt with clang-cl (LLVM) and Visual Studio's Ninja. Usage: build.cmd [BUILD_FOLDER] (default: build\ next to this file)
 setlocal
 set VS=C:\Program Files\Microsoft Visual Studio\2022\Community
 set BUILD=%~1

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Mike Oliphant <oliphant@nostatic.org>
 // SPDX-License-Identifier: GPL-3.0-only
-// Il modello A2 di nam-cpu-trainer (nam-train/NAM.h, commit 079de4d), senza la parte per l'addestramento statico:
-// solo il passaggio in avanti (cpugrad ricava quello all'indietro). Pesi nell'ordine dei file .nam.
+// The A2 model from nam-cpu-trainer (nam-train/NAM.h, commit 079de4d), without the static training part: only the
+// forward pass (cpugrad derives the backward one). Weights in the order of .nam files.
 #pragma once
 
 #include <functional>
@@ -43,7 +43,7 @@ public:
         this->AddModules(headConv);
     }
 
-    // Non fa parte dei pesi addestrati (head_scale di NAM). Prima del primo Forward().
+    // Not one of the trained weights (NAM's head_scale). Before the first Forward().
     void SetHeadScale(float scale) { headScale = scale; }
 
 protected:
@@ -58,12 +58,12 @@ protected:
                     {
                         auto activationOut = l.activation(l.conv(x) + l.conditionMixIn(input));
                         head += activationOut;
-                        x = x + l.oneByOne(activationOut);  // quella dell'ultimo strato non serve e non si calcola
+                        x = x + l.oneByOne(activationOut);  // the last layer's one is not needed and is not computed
                     };
                 (step(layer), ...);
             }, layers);
 
-        // La somma della testa (e il suo gradiente) resta a 32 bit anche col 16 bit: ci passano tutti gli strati
+        // The head sum (and its gradient) stays at 32 bits even in 16-bit mode: every layer goes through it
         const ValueT<Backend, Channels> sum = head;
         sum.GetNode()->FullPrecision = true;
 

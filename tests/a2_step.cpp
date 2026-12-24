@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// a2_step CANALI BATCH FRAMES DIR: legge DIR/{weights,inputs,doutput}.f32 (float32 little endian), scrive
-// DIR/{outputs,gradient}.f32. Serve a compare_engine.py.
+// a2_step CHANNELS BATCH FRAMES DIR: reads DIR/{weights,inputs,doutput}.f32 (float32 little endian), writes
+// DIR/{outputs,gradient}.f32. Used by compare_engine.py.
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -16,7 +16,7 @@ static std::vector<float> Read(const std::filesystem::path& path, size_t count)
     std::ifstream file(path, std::ios::binary);
     std::vector<float> values(count);
     if (!file.read((char*)values.data(), (std::streamsize)(count * sizeof(float))))
-        throw std::runtime_error("non letto: " + path.string());
+        throw std::runtime_error("cannot read: " + path.string());
     return values;
 }
 
@@ -35,7 +35,7 @@ static void Run(gpugrad::GpuDevice& device, size_t batch, size_t frames, const s
     const auto dOutput = Read(dir / "doutput.f32", batch * frames);
     std::vector<float> outputs(batch * frames), gradient(a2.NumWeights());
 
-    // Due volte: la seconda controlla che il passo si ripeta (pesi ricaricati, gradienti azzerati)
+    // Twice: the second one checks that the step repeats (weights reloaded, gradients zeroed)
     for (int i = 0; i < 2; i++)
     {
         a2.Forward(weights, inputs.data(), outputs.data());
@@ -45,8 +45,8 @@ static void Run(gpugrad::GpuDevice& device, size_t batch, size_t frames, const s
     Write(dir / "outputs.f32", outputs);
     Write(dir / "gradient.f32", gradient);
 
-    // Lo stesso col passo intero (un solo invio), solo MSE verso un bersaglio casuale di DIR/target.f32 (quanto il batch
-    // di ingressi: ogni finestra è lunga frames + ReceptiveField e il bersaglio sono i suoi ultimi frames campioni)
+    // The same with the whole step (a single submission), only MSE towards a random target in DIR/target.f32 (as large as
+    // the input batch: each window is frames + ReceptiveField long and the target is its last frames samples)
     const auto target = Read(dir / "target.f32", inputs.size());
     std::vector<size_t> starts;
     for (size_t i = 0; i < batch; i++)
@@ -55,23 +55,23 @@ static void Run(gpugrad::GpuDevice& device, size_t batch, size_t frames, const s
     data.insert(data.end(), target.begin(), target.end());
     a2.SetData(data.data(), data.size());
     const uint32_t shift = (uint32_t)(inputs.size() + pnam::ReceptiveField);
-    for (int i = 0; i < 3; i++)  // la seconda e la terza riusano il comando registrato
+    for (int i = 0; i < 3; i++)  // the second and third reuse the recorded command
         a2.Step(weights, starts.data(), shift, 1.0, 0.0, gradient);
     Write(dir / "step_gradient.f32", gradient);
 
-    // La sola MRSTFT: DIR/pred.f32 (batch * frames) contro gli stessi bersagli
+    // MRSTFT alone: DIR/pred.f32 (batch * frames) against the same targets
     const auto pred = Read(dir / "pred.f32", batch * frames);
     std::vector<float> spectral(batch * frames);
     a2.SpectralGradient(pred.data(), starts.data(), shift, spectral.data());
     Write(dir / "spectral.f32", spectral);
-    std::printf("%s: %zu pesi\n", device.GetName().c_str(), a2.NumWeights());
+    std::printf("%s: %zu weights\n", device.GetName().c_str(), a2.NumWeights());
 }
 
 int main(int argc, char** argv)
 {
     if (argc != 5)
     {
-        std::fprintf(stderr, "uso: a2_step CANALI BATCH FRAMES DIR\n");
+        std::fprintf(stderr, "usage: a2_step CHANNELS BATCH FRAMES DIR\n");
         return 2;
     }
 
@@ -86,11 +86,11 @@ int main(int argc, char** argv)
         else if (channels == 8)
             Run<8>(device, batch, frames, argv[4]);
         else
-            throw std::runtime_error("canali: 3 o 8");
+            throw std::runtime_error("channels: 3 or 8");
     }
     catch (const std::exception& e)
     {
-        std::fprintf(stderr, "errore: %s\n", e.what());
+        std::fprintf(stderr, "error: %s\n", e.what());
         return 1;
     }
 }

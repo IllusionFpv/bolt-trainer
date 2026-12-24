@@ -1,6 +1,6 @@
-"""Loudness e gain di bolt contro quelli che il ParaNAM Trainer ha scritto in un .pnam.
+"""Loudness and gain from bolt against those ParaNAM Trainer wrote in a .pnam.
 
-  python compare_export.py PERCORSO/bolt.exe JOB DATI FILE.pnam
+  python compare_export.py PATH/bolt.exe JOB DATA FILE.pnam
 """
 
 import json
@@ -11,10 +11,10 @@ from pathlib import Path
 
 def main(exe: str, job: str, data_dir: str, model: str) -> int:
     subs = json.loads(Path(model).read_text("utf-8"))["config"]["submodels"]
-    out = subprocess.run([exe, job, "--dati", data_dir, "--misura", model], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run([exe, job, "--data", data_dir, "--measure", model], check=True, capture_output=True, text=True).stdout
     worst = [0.0, 0.0]
     for line in out.splitlines():
-        if not line.startswith("MISURA "):
+        if not line.startswith("MEASURE "):
             continue
         side, loudness, gain = line.split()[1:]
         theirs = subs[int(side)]["metadata"]
@@ -25,4 +25,4 @@ def main(exe: str, job: str, data_dir: str, model: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:5]))
+    sys.exit(main(str(Path(sys.argv[1]).resolve()), *sys.argv[2:5]))

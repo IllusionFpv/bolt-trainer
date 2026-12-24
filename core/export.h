@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Il .pnam (come lo scrive il ParaNAM Trainer: fast_cpu_training.py e export_metadata.py), loudness e gain dei metadati
-// (nam/models/base.py) e il checkpoint per riprendere.
+// The .pnam (as ParaNAM Trainer writes it: fast_cpu_training.py and export_metadata.py), loudness and gain for the
+// metadata (nam/models/base.py) and the checkpoint to resume from.
 #pragma once
 
 #include <charconv>
@@ -13,7 +13,7 @@
 
 namespace pnam
 {
-// Scrive in un file accanto e poi lo rinomina: chi legge non vede mai un file a meta'
+// Writes to a file next to it and then renames it: a reader never sees a half-written file
 inline void WriteAtomic(const fs::path& path, const std::string& bytes)
 {
     fs::create_directories(path.parent_path());
@@ -23,12 +23,12 @@ inline void WriteAtomic(const fs::path& path, const std::string& bytes)
         std::ofstream file(temp, std::ios::binary);
         file.write(bytes.data(), (std::streamsize)bytes.size());
         if (!file)
-            throw std::runtime_error("non scritto: " + temp.string());
+            throw std::runtime_error("cannot write: " + temp.string());
     }
     fs::rename(temp, path);
 }
 
-// Uscita del modello per un ingresso qualunque, preceduto da silenzio: lunga come l'ingresso
+// Output of the model for any input, preceded by silence: as long as the input
 using Render = std::function<Vector(const Vector&)>;
 
 struct Level
@@ -36,7 +36,7 @@ struct Level
     double loudness = -INFINITY, gain = 0;
 };
 
-// Livello pesato K (BS.1770-4) delle 7 raffiche dello stimolo, medie in dB, + 3 dB
+// K-weighted level (BS.1770-4) of the 7 bursts of the stimulus, averaged in dB, + 3 dB
 inline double BurstLoudness(const Vector& y)
 {
     static const double sos[2][6] = {
@@ -70,7 +70,7 @@ inline double BurstLoudness(const Vector& y)
     return total / 7 + 3.0;
 }
 
-// stimulus: resources/loudness_input.wav; render: il modello alle manopole di default
+// stimulus: resources/loudness_input.wav; render: the model at its default controls
 inline Level Measure(const Vector& stimulus, const Render& render)
 {
     Level level;
@@ -90,21 +90,21 @@ inline Level Measure(const Vector& stimulus, const Render& render)
             level.loudness = loudness;
     }
 
-    // 0 = guadagno lineare ("triangolo"), 1 = tutto compresso ("quadrato")
+    // 0 = linear gain ("triangle"), 1 = fully compressed ("square")
     const double highest = last * 11, lowest = 0.5 * highest, range = highest - lowest;
     if (std::isfinite(range) && range > 0)
         level.gain = std::clamp((sum - lowest) / range, 0.0, 1.0);
     return level;
 }
 
-// Il contrario di Chunk(): i pesi di un ramo da quelli di un .pnam con la stessa rete
+// The inverse of Chunk(): the weights of a branch from those of a .pnam with the same network
 inline void Unpack(const Vector& chunk, Branch& branch, float& headScale)
 {
     size_t at = 0;
     auto take = [&](Vector& values)
         {
             if (at + values.size() > chunk.size())
-                throw std::runtime_error("pesi di un'altra rete");
+                throw std::runtime_error("weights of another network");
             std::copy_n(chunk.begin() + at, values.size(), values.begin());
             at += values.size();
         };
@@ -123,7 +123,7 @@ inline Vector NominalControls(const Json& specs)
     return Controls(values, specs);
 }
 
-// I pesi di un ramo come stanno nel .pnam: base, scala di testa, strati dell'ipernetwork, ancora
+// The weights of a branch as they are in the .pnam: base, head scale, hypernetwork layers, anchor
 inline Vector Chunk(const Branch& branch, float headScale)
 {
     Vector chunk = branch.params[0];
@@ -134,7 +134,7 @@ inline Vector Chunk(const Branch& branch, float headScale)
     return chunk;
 }
 
-// Il float32 col suo decimale piu' corto (il lettore ritrova gli stessi bit, il file resta piccolo)
+// The float32 as its shortest decimal (readers get the same bits back, the file stays small)
 inline double Compact(float value)
 {
     char text[32];
@@ -144,7 +144,7 @@ inline double Compact(float value)
     return result;
 }
 
-// Il meglio di una larghezza: pesi, epoca (0 = ancora niente) e misure
+// The best of a width: weights, epoch (0 = nothing yet) and measurements
 struct Best
 {
     double esr = INFINITY;
@@ -201,7 +201,7 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const std::s
         { "checkpoint_method", "validation" },
         { "deterministic_training", false } };
     if (job.native)
-        metadata["training"]["recipe"] = job.advanced;    // "training" del job di Bolt
+        metadata["training"]["recipe"] = job.advanced;    // the "training" section of Bolt's job
     else
     {
         metadata["training"]["checkpoint_alpha"] = job.advanced.value("checkpoint_alpha", 0.75);
@@ -209,7 +209,7 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const std::s
     }
     if (!packed)
     {
-        // come select_export del ParaNAM Trainer: nel file resta la sola larghezza addestrata
+        // like ParaNAM Trainer's select_export: only the trained width stays in the file
         Json& training = metadata["training"];
         const std::string name = main ? "full" : "lite", other = main ? "lite" : "full";
         for (const std::string field : { "validation_esr_", "epoch_" })
@@ -223,7 +223,7 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const std::s
     return payload.dump();
 }
 
-// Il .nam statico: ogni larghezza coi suoi pesi; la scala di testa riporta l'uscita al livello della cattura
+// The static .nam: each width with its own weights; the head scale brings the output back to the level of the capture
 inline std::string BuildNam(const Job& job, const Best (&best)[2], const std::string& backend)
 {
     Json payload = job.payload;
@@ -266,7 +266,7 @@ inline std::string BuildNam(const Job& job, const Best (&best)[2], const std::st
     return payload.dump();
 }
 
-// ---- checkpoint: scritto a fine epoca, binario, leggibile solo da questo programma sullo stesso job
+// ---- checkpoint: written at the end of each epoch, binary, readable only by this program on the same job
 
 struct Writer
 {
@@ -289,28 +289,28 @@ struct Reader
     void Raw(void* p, size_t n)
     {
         if (at + n > bytes.size())
-            throw std::runtime_error("checkpoint troncato");
+            throw std::runtime_error("truncated checkpoint");
         std::memcpy(p, bytes.data() + at, n);
         at += n;
     }
     template <typename T> void Value(T& value) { Raw(&value, sizeof value); }
-    // L'inizio del file: impronte della rete e delle validazioni (0 = non scritte, nei checkpoint della prima versione)
+    // Start of the file: fingerprints of the network and of the validations (0 = not written, in first-version checkpoints)
     std::pair<uint64_t, uint64_t> Header()
     {
         uint64_t magic = 0, network = 0, validation = 0;
         Value(magic);
-        Require(magic == CheckpointV1 || magic == CheckpointV2, "checkpoint di un altro formato");
+        Require(magic == CheckpointV1 || magic == CheckpointV2, "checkpoint in another format");
         if (magic == CheckpointV2)
             Value(network), Value(validation);
         return { network, validation };
     }
-    // Con expected != 0 la lunghezza deve essere quella (stesso job)
+    // With expected != 0 the length must match (same job)
     void Floats(Vector& v, size_t expected = 0)
     {
         uint64_t size = 0;
         Value(size);
         if ((expected && size != expected) || size > bytes.size())
-            throw std::runtime_error("checkpoint di un altro job");
+            throw std::runtime_error("checkpoint of another job");
         v.resize(size);
         Raw(v.data(), size * sizeof(float));
     }
