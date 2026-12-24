@@ -38,6 +38,61 @@
 
 namespace pnam
 {
+// Is the output a terminal we can draw on? Also turns on what the console needs
+inline bool OpenTerminal()
+{
+    const char* forced = std::getenv("PNAM_SCREEN");
+#ifdef _WIN32
+    if (forced ? std::string(forced) != "1" : _isatty(_fileno(stdout)) == 0)
+        return false;
+    SetConsoleOutputCP(CP_UTF8);
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    return !GetConsoleMode(out, &mode) || SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) || forced;    // no: old console
+#else
+    return forced ? std::string(forced) == "1" : isatty(STDOUT_FILENO) != 0;
+#endif
+}
+
+// One line while the job loads, before the screen: a bar that fills up capture by capture. It clears itself
+class Loading
+{
+public:
+    explicit Loading(const char* what) : what(what), active(OpenTerminal())
+    {
+        Draw("");
+    }
+
+    ~Loading()
+    {
+        if (active)
+            std::printf("\r\x1b[K\x1b[?25h"), std::fflush(stdout);
+    }
+
+    Loading(const Loading&) = delete;
+    Loading& operator=(const Loading&) = delete;
+
+    void operator()(size_t done, size_t total)
+    {
+        constexpr size_t Columns = 30;
+        const size_t filled = total ? Columns * done / total : 0;
+        std::string bar = "  \x1b[38;5;141m";
+        for (size_t i = 0; i < Columns; i++)
+            bar += i == filled ? "\x1b[38;5;238m━" : "━";
+        Draw(bar + "\x1b[0m  " + std::to_string(done) + "/" + std::to_string(total));
+    }
+
+private:
+    void Draw(const std::string& rest) const
+    {
+        if (active)
+            std::printf("\x1b[?25l\r\x1b[1mBolt\x1b[0m  %s%s\x1b[K", what, rest.c_str()), std::fflush(stdout);
+    }
+
+    const char* what;
+    bool active;
+};
+
 // Drawing and keyboard live on their own thread, so training does not stop to make images: it hands over the state
 // (Draw, Update) and a copy of the weights (Tick), and never waits for a drawing in progress
 class Screen
@@ -104,19 +159,10 @@ public:
 
     Screen()
     {
-        const char* forced = std::getenv("PNAM_SCREEN");
+        active = OpenTerminal();
 #ifdef _WIN32
-        active = forced ? std::string(forced) == "1" : _isatty(_fileno(stdout)) != 0;
-        if (!active)
-            return;
-        SetConsoleOutputCP(CP_UTF8);
-        const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-        DWORD mode = 0;
-        if (GetConsoleMode(out, &mode) && !SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) && !forced)
-            active = false;    // old console without ANSI sequences
-        keys = _isatty(_fileno(stdin)) != 0;
+        keys = active && _isatty(_fileno(stdin)) != 0;
 #else
-        active = forced ? std::string(forced) == "1" : isatty(STDOUT_FILENO) != 0;
         keys = active && isatty(STDIN_FILENO) != 0 && tcgetattr(STDIN_FILENO, &before) == 0;
         if (keys)
         {

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -401,7 +402,12 @@ inline void WeighCaptures(Job& job)
         DualFileEsr(job);
 }
 
-inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir)
+// How much of the captures to load: nothing (only their number, the WAVs may even be gone), a check of the files, all of it
+enum class Samples { None, Check, All };
+
+using LoadProgress = std::function<void(size_t done, size_t total)>;    // called after each capture
+
+inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Samples samples = Samples::All, const LoadProgress& progress = {})
 {
     const Json spec = ReadJson(jobDir / "spec.json"), tmpl = ReadJson(jobDir / "fast-cpu-template.json");
     const Json& payload = tmpl.at("model");
@@ -500,6 +506,8 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir)
     for (const Json& i : learning.value("synthetic_mute_train_indices", Json::array()))
         synthetic.insert(i.get<size_t>());
 
+    size_t done = 0;
+    const size_t total = spec.at("data").at("train").size() + spec.at("data").at("validation").size();
     for (const char* split : { "train", "validation" })
     {
         const bool training = std::string(split) == "train";
@@ -511,8 +519,14 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir)
         size_t index = 0;
         for (const Json& item : spec.at("data").at(split))
         {
+            done++;
             if (excluded.count(index++))
                 continue;
+            if (samples == Samples::None)
+            {
+                (training ? job.train : job.validation).emplace_back();
+                continue;
+            }
             Json row = common;
             row.update(item);
             Capture capture = LoadCapture(row, specs, rate, dataDir);
@@ -525,8 +539,12 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir)
             }
             else
                 job.validation.push_back(std::move(capture));
+            if (progress)
+                progress(done, total);
         }
     }
+    if (samples == Samples::None)
+        return job;
     if (job.isStatic)
     {
         Require(job.train.size() == 1 && job.waveform == "mse", "static: a single capture, mse loss");

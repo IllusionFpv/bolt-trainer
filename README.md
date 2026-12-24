@@ -18,7 +18,7 @@ validation, pause and resume. Anything else is rejected. `train_esr` is missing 
 ## The screen
 
 Run `bolt train` in a terminal and it shows the training live; `bolt watch JOB` opens the same screen on a training started
-elsewhere. Drawing runs on its own thread, so training does not wait for it. Press `v` to change view:
+elsewhere. It does not need the WAVs. Drawing runs on its own thread, so training does not wait for it. Press `v` to change view:
 
 | View | What it shows |
 |---|---|

@@ -794,7 +794,11 @@ void Report(const pnam::Job& job, Trainer& trainer, const pnam::fs::path& path)
 // use the GPU and writes nothing: open and close it whenever you like
 void Watch(const pnam::fs::path& dir)
 {
-    pnam::Job job = pnam::LoadJob(dir, {});
+    pnam::Job job;
+    {
+        const pnam::Loading loading("opening the job...");
+        job = pnam::LoadJob(dir, {}, pnam::Samples::None);
+    }
     pnam::Screen screen;
     pnam::Require((bool)screen, "watching needs a terminal");
     if (!job.isStatic)
@@ -913,7 +917,7 @@ int CheckJob(const pnam::fs::path& path, const pnam::fs::path& dataDir, bool jso
     pnam::Job job;
     try
     {
-        job = pnam::IsBoltJob(path) ? pnam::BoltJobReader::Load(path, dataDir, false) : pnam::LoadParanamJob(path, dataDir);
+        job = pnam::IsBoltJob(path) ? pnam::BoltJobReader::Load(path, dataDir, pnam::Samples::Check) : pnam::LoadParanamJob(path, dataDir);
     }
     catch (const pnam::JobError& e)
     {
@@ -1016,7 +1020,11 @@ int main(int argc, char** argv)
         }
 
         started = stepsDir.empty() && measure.empty() && modelPath.empty();
-        pnam::Job job = pnam::LoadJob(path, dataDir);
+        pnam::Job job;
+        {
+            pnam::Loading loading("loading the captures");
+            job = pnam::LoadJob(path, dataDir, pnam::Samples::All, std::ref(loading));
+        }
         if (!modelPath.empty())
         {
             pnam::WriteAtomic(pnam::fs::absolute(modelPath), pnam::Json({ { "model", job.payload }, { "shapes", job.shapes } }).dump());

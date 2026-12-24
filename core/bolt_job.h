@@ -364,11 +364,12 @@ inline fs::path JobDir(const fs::path& path)
 class BoltJobReader
 {
 public:
-    // read = false: check only (looks at the header of the training WAVs, not at the samples)
-    static Job Load(const fs::path& path, const fs::path& dataDir, bool read)
+    // Samples::Check looks at the header of the training WAVs, not at the samples
+    static Job Load(const fs::path& path, const fs::path& dataDir, Samples samples, const LoadProgress& progress = {})
     {
         BoltJobReader reader(path, dataDir);
-        reader.Parse(read);
+        reader.progress = progress;
+        reader.Parse(samples);
         if (!reader.check.problems.empty())
             throw JobError(reader.check.problems);
         return std::move(reader.job);
@@ -380,7 +381,7 @@ private:
     {
     }
 
-    void Parse(bool read)
+    void Parse(Samples samples)
     {
         Json root;
         try
@@ -416,6 +417,15 @@ private:
         const bool sound = check.problems.empty();    // without valid controls the captures would only repeat the same errors
         if (sound)
             Assemble(root);
+        if (samples == Samples::None)
+        {
+            const Json& data = root.at("data");
+            for (const bool training : { true, false })
+                if (const char* split = training ? "train" : "validation"; data.is_object() && data.contains(split))
+                    (training ? job.train : job.validation).resize(data.at(split).size());
+            return;
+        }
+        const bool read = samples == Samples::All;
         ReadData(root.at("data"), root.at("controls"), read && sound, sound);
         if (read && check.problems.empty())
             WeighCaptures(job);
@@ -618,7 +628,8 @@ private:
         }
 
         Json seen = Json::array();
-        size_t useful = 0;
+        size_t useful = 0, done = 0;
+        const size_t total = data.at("train").size() + data.at("validation").size();
         for (const bool training : { true, false })
         {
             const std::string split = training ? "train" : "validation";
@@ -660,6 +671,8 @@ private:
                 {
                     check.Say(where, e.what());
                 }
+                if (progress)
+                    progress(++done, total);
                 if (!training)
                 {
                     Json entry = item;
@@ -777,13 +790,14 @@ private:
     Checker check;
     Hypernetwork hyper;
     double headScale = 0.01;
+    LoadProgress progress;
     std::string initialWeights;
     Job job;
 };
 
 // The job in a folder: Bolt's if there is a job.json, otherwise ParaNAM Trainer's
-inline Job LoadJob(const fs::path& path, const fs::path& dataDir)
+inline Job LoadJob(const fs::path& path, const fs::path& dataDir, Samples samples = Samples::All, const LoadProgress& progress = {})
 {
-    return IsBoltJob(path) ? BoltJobReader::Load(path, dataDir, true) : LoadParanamJob(path, dataDir);
+    return IsBoltJob(path) ? BoltJobReader::Load(path, dataDir, samples, progress) : LoadParanamJob(path, dataDir, samples, progress);
 }
 }

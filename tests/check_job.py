@@ -11,10 +11,12 @@ import array
 import copy
 import json
 import math
+import os
 import random
 import subprocess
 import sys
 import tempfile
+import threading
 import wave
 from pathlib import Path
 
@@ -65,6 +67,21 @@ def make_job(folder: Path) -> dict:
 
 def run(exe, *args):
     return subprocess.run([exe, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+
+
+def watch(exe, folder) -> str:
+    """The start of what bolt watch draws (it runs until it is closed)."""
+    p = subprocess.Popen([exe, "watch", str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         env={**os.environ, "PNAM_SCREEN": "1", "PNAM_SIXEL": "0", "PNAM_VIEW": "0"})
+    timer = threading.Timer(20, p.kill)
+    timer.start()
+    text = b""
+    while b"it/s" not in text and (more := p.stdout.read1(4096)):
+        text += more
+    timer.cancel()
+    p.kill()
+    p.wait()
+    return text.decode("utf-8", "replace")
 
 
 # name, change to the job, words the problem must contain
@@ -236,6 +253,9 @@ def reading(exe, templates) -> Tests:
         for args in ((), ("train",), ("check", folder, "--epochs", "3"), ("train", folder, "--epochs", "x"), ("train", folder, "--what", "1"),
                      ("train", folder, "--gpus", "5"), ("train", folder, "--epochs")):
             test(f"wrong command {args[:1]}{args[2:]}", run(exe, *args).returncode == 2)
+        file.write_text(json.dumps(dict(good, data=dict(good["data"], folder="gone"))), "utf-8")
+        shown = watch(exe, folder)
+        test("watch without the WAVs", "opening the job" in shown and "it/s" in shown, shown[-300:])
         test("version", run(exe, "--version").returncode == 0)
 
         first, again = model(good), model(good, "other.json")
