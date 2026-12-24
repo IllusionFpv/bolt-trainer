@@ -1,0 +1,4 @@
+[submodule "deps/cpugrad"]
+	path = deps/cpugrad
+	url = https://github.com/IllusionFpv/cpugrad
+	branch = pnam

@@ -1,4 +1,4 @@
-"""Il job di Bolt (job.json, docs/bolt-formato.md): modello, pesi iniziali e controlli. Senza scheda, solo Python di serie.
+"""Il job di Bolt (job.json, docs/job.md): modello, pesi iniziali e controlli. Senza scheda, solo Python di serie.
 
   python check_job.py PERCORSO/bolt.exe [TEMPLATE.json ...]
   python check_job.py PERCORSO/bolt.exe --addestra       un addestramento minuscolo sulla scheda (pochi secondi): fine,

@@ -1,9 +1,9 @@
 @echo off
-rem Compila il trainer con clang-cl (LLVM) e Ninja di Visual Studio. Uso: build.cmd [CARTELLA_BUILD]
+rem Compila il trainer con clang-cl (LLVM) e Ninja di Visual Studio. Uso: build.cmd [CARTELLA_BUILD] (di serie build\ qui accanto)
 setlocal
 set VS=C:\Program Files\Microsoft Visual Studio\2022\Community
 set BUILD=%~1
-if "%BUILD%"=="" set BUILD=%USERPROFILE%\vstomp_lavoro\trainer\build
+if "%BUILD%"=="" set BUILD=%~dp0build
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
 set CM=%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe
 set PATH=%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2]
-//       addestra il job (job.json, docs/bolt-formato.md). Scrive accanto: model.pnam (il migliore) e checkpoint.bin (a fine
+//       addestra il job (job.json, docs/job.md). Scrive accanto: model.pnam (il migliore) e checkpoint.bin (a fine
 //       epoca); se il checkpoint c'e' gia', riprende da li'. Avanzamento in progress.json; command.json
 //       {"action": "pause"|"stop"} lo ferma (control.h)
 // bolt check JOB [--data DIR] [--json]    il job si puo' addestrare? Tutti i problemi trovati; non usa la scheda

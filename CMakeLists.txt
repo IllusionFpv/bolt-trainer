@@ -1,6 +1,6 @@
-# Trainer Bolt per i NAM parametrici (docs/studio.md, "Trainer Bolt"). SPDX-License-Identifier: GPL-3.0-only
+# Bolt, trainer per i NAM parametrici. SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.19)
-project(pnam_trainer CXX)
+project(bolt CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

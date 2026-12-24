@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Il job di Bolt (job.json, docs/bolt-formato.md): controllo di tutte le voci, modello del .pnam e pesi iniziali.
+// Il job di Bolt (job.json, docs/job.md): controllo di tutte le voci, modello del .pnam e pesi iniziali.
 // Una chiave sconosciuta e' un errore; i problemi si raccolgono tutti invece di fermarsi al primo.
 #pragma once
 
