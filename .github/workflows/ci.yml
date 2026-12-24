@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Linux: build and all the tests, training included, on Mesa's software Vulkan (the runners have no GPU).
+# Windows: build, the tests that need no GPU, and the zip to download (in the artifacts of the run).
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux, with training
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends glslc libvulkan-dev mesa-vulkan-drivers ninja-build
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target bolt --parallel
+      - name: Job format and checks
+        run: python3 tests/check_job.py build/bolt
+      - name: bolt new
+        run: python3 tests/check_job.py build/bolt --new
+      - name: Training, pause, resume, errors
+        run: python3 tests/check_job.py build/bolt --train
+      - name: Does it still learn the same way?
+        run: python3 tests/regression.py build/bolt
+
+  windows:
+    name: Windows, with the zip
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      SDK: 1.4.363.1
+      SDK_SHA256: c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Vulkan SDK
+        shell: pwsh
+        run: |
+          $setup = "$env:RUNNER_TEMP\vulkan-sdk.exe"
+          curl.exe -sSfL --retry 3 -o $setup "https://sdk.lunarg.com/sdk/download/$env:SDK/windows/vulkansdk-windows-X64-$env:SDK.exe"
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $env:SDK_SHA256) { throw "Vulkan SDK: wrong hash" }
+          $root = "C:\VulkanSDK\$env:SDK"
+          Start-Process $setup -Wait -ArgumentList "--root", $root, "--accept-licenses", "--default-answer", "--confirm-command", "install"
+          if (-not (Test-Path "$root\Bin\glslc.exe")) { throw "Vulkan SDK: not installed" }
+          "VULKAN_SDK=$root" >> $env:GITHUB_ENV
+          "$root\Bin" >> $env:GITHUB_PATH
+      - name: Build
+        shell: cmd
+        run: .\build.cmd
+      - name: Job format and checks
+        run: python tests/check_job.py build/bolt.exe
+      - name: bolt new
+        run: python tests/check_job.py build/bolt.exe --new
+      - name: Zip
+        run: python package.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bolt-windows-x64
+          path: build/bolt-windows-x64.zip
+          if-no-files-found: error

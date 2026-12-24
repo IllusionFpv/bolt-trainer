@@ -404,11 +404,13 @@ private:
             return;
         }
         job.native = true;
-        if (!check.Keys(root, "job", { "format", "version", "model", "controls", "data", "training" }, { "metadata" }))
+        if (!check.Keys(root, "job", { "format", "version", "model", "controls", "data", "training" }, { "metadata", "linear_volume" }))
             return;
 
         ReadTraining(root.at("training"));
         ReadControls(root.at("controls"));
+        if (root.contains("linear_volume"))
+            ReadLinearVolume(root.at("linear_volume"), root.at("controls"));
         ReadModel(root.at("model"));
         job.metadata = root.value("metadata", Json::object());
         if (!job.metadata.is_object())
@@ -514,6 +516,58 @@ private:
         }
     }
 
+    // A volume after the network, as ParaNAM Trainer measures it: copied into the .pnam, never trained
+    void ReadLinearVolume(const Json& volume, const Json& controls)
+    {
+        const std::string where = "linear_volume";
+        if (!check.Keys(volume, where, { "schema_version", "name", "min", "max", "default", "index", "reference", "interpolation",
+                "points", "segments", "smoothing_ms" }))
+            return;
+        if (volume.at("schema_version") != 1)
+            check.Say(where + ".schema_version", "this Bolt knows version 1");
+        const std::string name = check.Text(volume, "name", where, "");
+        if (controls.is_array())
+            for (const Json& control : controls)
+                if (control.is_object() && control.value("name", Json()) == name)
+                    check.Say(where, "\"" + name + "\" is also in controls");
+        check.Text(volume, "interpolation", where, "", { "pchip" });
+        check.Whole(volume, "index", where, 0, 0, 1000);
+        check.Number(volume, "smoothing_ms", where, 0, 0, 1000);
+        const double low = check.Number(volume, "min", where, 0, -1e9, 1e9), high = check.Number(volume, "max", where, 1, -1e9, 1e9);
+        if (!(low < high))
+        {
+            check.Say(where, "min must be less than max");
+            return;
+        }
+        check.Number(volume, "default", where, low, low, high);
+        check.Number(volume, "reference", where, low, low, high);
+
+        const auto numbers = [](const Json& list, size_t count)
+            {
+                return list.is_array() && list.size() == count
+                    && std::all_of(list.begin(), list.end(), [](const Json& v) { return v.is_number() && std::isfinite(v.get<double>()); });
+            };
+        const Json& points = volume.at("points");
+        const Json& segments = volume.at("segments");
+        bool good = points.is_array() && points.size() >= 2;
+        for (size_t i = 0; good && i < points.size(); i++)
+            good = numbers(points[i], 2) && points[i][1].get<double>() >= 0 && (i == 0 || points[i - 1][0].get<double>() < points[i][0].get<double>());
+        if (!good || points.front()[0].get<double>() != low || points.back()[0].get<double>() != high)
+        {
+            check.Say(where + ".points", "must be [position, gain] pairs from min to max, with growing positions");
+            return;
+        }
+        good = segments.is_array() && segments.size() + 1 == points.size();
+        for (size_t i = 0; good && i < segments.size(); i++)
+        {
+            const Json& s = segments[i];
+            good = s.is_object() && s.value("left", Json()) == points[i][0] && s.value("right", Json()) == points[i + 1][0]
+                && numbers(s.value("coefficients", Json()), 4);
+        }
+        if (!good)
+            check.Say(where + ".segments", "must be one per pair of points, with left, right and 4 coefficients");
+    }
+
     // Name or number of a switch position
     void Position(const Json& value, const Json& control, const std::string& where)
     {
@@ -603,6 +657,8 @@ private:
             job.branches[side] = LoadBranch(model.payload, side, model.shapes, job.headScale[side]);
         job.shapes = std::move(model.shapes);
         job.payload = std::move(model.payload);
+        if (root.contains("linear_volume"))
+            job.payload["extensions"] = { { "linear_volume", root.at("linear_volume") } };
 
         // What resuming cannot change: the network with its inputs, always written the same way
         Json network = job.payload.at("config");

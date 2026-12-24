@@ -8,7 +8,8 @@ settings; Bolt trains and writes the `.pnam`. `bolt new` prepares one from a fol
 It writes `FOLDER/job.json`, with paths relative to the folder, and tells what it chose. It looks for, in this order:
 
 1. **A ParaNAM Trainer project** (`capture_project.json`): controls and metadata from there; captures, delays and gains from the
-   `data.json` that ParaNAM Trainer keeps next to it. The project is not modified. Only parametric projects, without Linear Volume.
+   `data.json` that ParaNAM Trainer keeps next to it. The project is not modified. Only parametric projects.
+   A Linear Volume is not trained: its measured curve goes into the model as it is.
 2. **A ParaNAM capture dataset** (a JSON file with `"format": "paranam.capture-dataset"`, version 1). Its stimuli are not part
    of Bolt: copy `standard.wav`, `validation.wav` and so on next to it.
 3. **WAVs named after their settings:** `input.wav`, the signal played through the device, and the captures:
@@ -97,6 +98,7 @@ A real example (a TS808), shortened:
 | `model.hypernetwork` | hidden layers, rank, activation (`LeakyReLU` or `ReLU`); `dilated_convolutions` = modulate those too |
 | `controls` | in the order of the `.pnam`. Knob: from `min..max` to -1..1. Switch: one input per position, 0 or 1. `index` is optional (display order) |
 | `metadata` | copied into the `.pnam` |
+| `linear_volume` | optional: a volume that comes after the network, with the curve measured by ParaNAM Trainer (its `output_gain`). Copied into `extensions.linear_volume` of the `.pnam`; its name must not be in `controls` |
 | `data.folder` | relative to the job; `--data DIR` replaces it |
 | `*_range` | start and end in seconds; negative = from the end, `null` = up to the end |
 | row of `train` / `validation` | optional, only where different from the common values: `input`, `range`, `delay` (samples), `input_gain_db`, `output_scale` |

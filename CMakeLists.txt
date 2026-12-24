@@ -5,6 +5,10 @@ project(bolt CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Windows: a program that runs without installing the Visual C++ runtime
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 set(CPUGRAD_BUILD_TESTS OFF CACHE BOOL "")
 set(CPUGRAD_GPU ON CACHE STRING "")
 add_subdirectory(deps/cpugrad cpugrad EXCLUDE_FROM_ALL)

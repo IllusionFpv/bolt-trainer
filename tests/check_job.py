@@ -86,7 +86,18 @@ def watch(exe, folder) -> str:
 
 
 # name, change to the job, words the problem must contain
+# What ParaNAM Trainer writes for a volume measured apart from the network
+CURVE = {"schema_version": 1, "name": "Volume", "min": 0.0, "max": 10.0, "default": 5.0, "index": 0, "reference": 10.0, "interpolation": "pchip",
+         "points": [[0.0, 0.0], [5.0, 0.2], [10.0, 1.0]], "smoothing_ms": 5.0,
+         "segments": [{"left": 0.0, "right": 5.0, "coefficients": [0.0, 0.0, 0.04, 0.0]}, {"left": 5.0, "right": 10.0, "coefficients": [0.0, 0.0, 0.16, 0.2]}]}
+
 BROKEN = [
+    ("volume: also a control", lambda j: j.update(linear_volume=dict(CURVE, name="Gain")), ["linear_volume", "Gain"]),
+    ("volume: unknown key", lambda j: j.update(linear_volume=dict(CURVE, curve=1)), ["linear_volume", "curve"]),
+    ("volume: other version", lambda j: j.update(linear_volume=dict(CURVE, schema_version=2)), ["schema_version"]),
+    ("volume: points not up to the maximum", lambda j: j.update(linear_volume=dict(CURVE, max=11.0)), ["linear_volume.points"]),
+    ("volume: points not growing", lambda j: j.update(linear_volume=dict(CURVE, points=[[0, 0], [0, 0.2], [10, 1]])), ["linear_volume.points"]),
+    ("volume: missing segment", lambda j: j.update(linear_volume=dict(CURVE, segments=CURVE["segments"][:1])), ["linear_volume.segments"]),
     ("unknown key", lambda j: j["training"].update(snr_weight=1), ["training", "snr_weight"]),
     ("unknown key in the network", lambda j: j["model"]["hypernetwork"].update(mode="full"), ["mode"]),
     ("version", lambda j: j.update(version=2), ["version"]),
@@ -416,8 +427,14 @@ def making(exe) -> Tests:
                  and job["data"]["validation"][0]["delay"] == 3 and job["data"]["validation_range"] == [0, None], job["data"])
             test("new: project, controls", job["controls"][0]["default"] == 6 and job["controls"][0]["step"] == 0.5 and job["controls"][1]["default"] == 1
                  and job["metadata"] == {"name": "Rig", "gear_make": "me", "input_level_dbu": 12.5}, job["controls"])
+            test("new: project, no volume", "linear_volume" not in job)
+        volume = dict(project["knobs"][0], name="Volume", clean_volume=True)
+        r, job = opened(knobs=[project["knobs"][0], volume, project["knobs"][1]], output_gain=CURVE)
+        if test("new: project with a Linear Volume", bool(job), r.stderr):
+            test("new: project, volume", job["linear_volume"] == dict(CURVE, index=1) and [(c["name"], c["index"]) for c in job["controls"]] == [("Gain", 0), ("Bright", 2)],
+                 job["controls"])
         for name, change, words in (("other version", {"version": 2}, ["version 2"]), ("static", {"capture_type": "static"}, ["parametric"]),
-                                    ("Linear Volume", {"knobs": [dict(project["knobs"][0], clean_volume=True)]}, ["Linear Volume"])):
+                                    ("Linear Volume", {"knobs": [*project["knobs"], volume]}, ["Volume", "without its curve"])):
             r, _ = opened(**change)
             test(f"new: project, {name}", r.returncode == 3 and all(w in r.stderr for w in words), r.stderr)
     return test
@@ -454,7 +471,8 @@ def training(exe) -> Tests:
         job["data"]["validation"] = [{"file": "w.wav", "controls": {"Gain": 7, "Mode": "three"}}]
         r, p2 = train()
         test("changed validations", "measured again" in r.stdout and r.returncode == 0, r.stdout + r.stderr)
-        again = json.loads(model.read_text("utf-8"))["metadata"]["training"]["validation_esr_full"]
+        again_model = json.loads(model.read_text("utf-8"))
+        again = again_model["metadata"]["training"]["validation_esr_full"]
         test("ESR measured again", math.isfinite(again) and again != p["best_esr"], again)
 
         job["controls"][0]["max"] = 11
@@ -469,10 +487,12 @@ def training(exe) -> Tests:
         other = Path(tmp) / "single"
         job = make_job(other)
         job["model"]["widths"], job["training"]["half_precision"] = ["full"], True
+        job["linear_volume"] = CURVE
         folder, file, progress = other, other / "job.json", other / "progress.json"
         r, p = train("--epochs", 1)
         payload = json.loads((other / "model.pnam").read_text("utf-8")) if r.returncode == 0 else {}
         test("Full only, 16-bit", payload.get("architecture") == "HyperWaveNet" and p["esr_history"][0]["lite"] is None, r.stderr)
+        test("Linear Volume in the model", payload.get("extensions") == {"linear_volume": CURVE} and "extensions" not in again_model, payload.get("extensions"))
     return test
 
 

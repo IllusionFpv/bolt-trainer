@@ -361,12 +361,12 @@ private:
     {
         controls.push_back({ { "name", name }, { "type", "knob" }, { "min", Whole(low) }, { "max", Whole(high) },
             { "default", start.is_number() ? Whole(start) : start }, { "step", step },
-            { "index", controls.size() } });
+            { "index", shown++ } });
     }
 
     void AddSwitch(const std::string& name, const Json& positions, const Json& start)
     {
-        controls.push_back({ { "name", name }, { "type", "switch" }, { "positions", positions }, { "default", start }, { "index", controls.size() } });
+        controls.push_back({ { "name", name }, { "type", "switch" }, { "positions", positions }, { "default", start }, { "index", shown++ } });
     }
 
     // null and absent are the same thing in ParaNAM's files
@@ -409,9 +409,16 @@ private:
         {
             for (const Json& knob : project.at("knobs"))
             {
-                Fail(!knob.value("clean_volume", false), "\"" + knob.at("name").get<std::string>()
-                    + "\" is a Linear Volume: Bolt cannot add it to the model yet");
-                if (Get(knob, "type", "knob") == "switch")
+                if (Get(knob, "clean_volume", false) == true)
+                {
+                    // Not an input of the network: its measured curve goes into the model as it is, and the captures do not have it
+                    const std::string name = knob.at("name");
+                    linearVolume = Get(project, "output_gain");
+                    Fail(linearVolume.is_object() && Get(linearVolume, "name") == name, "\"" + name
+                        + "\" is a Linear Volume without its curve: finish its captures in ParaNAM Trainer");
+                    linearVolume["index"] = shown++;
+                }
+                else if (Get(knob, "type", "knob") == "switch")
                     AddSwitch(knob.at("name"), knob.at("enum_names"), Get(knob, "default", 0));
                 else
                     KnobFrom(knob);
@@ -631,6 +638,8 @@ private:
         job["model"] = { { "type", "hyper-a2" }, { "widths", widths }, { "head_scale", 0.01 },
             { "hypernetwork", { { "hidden", std::vector<int>{ 16 } }, { "rank", 4 }, { "activation", "LeakyReLU" }, { "dilated_convolutions", false } } } };
         job["controls"] = controls;
+        if (linearVolume.is_object())
+            job["linear_volume"] = linearVolume;
         job["metadata"] = metadata;
         job["data"] = { { "sample_rate", rate }, { "folder", "." }, { "input", input }, { "train_range", trainRange },
             { "validation_range", validationRange }, { "train", Rows(train, input, trainRange) },
@@ -672,6 +681,8 @@ private:
             }
             notes.push_back(line);
         }
+        if (linearVolume.is_object())
+            notes.push_back(linearVolume.at("name").get<std::string>() + ": linear volume, copied from the project (not trained)");
         notes.push_back(Count(train.size(), "training capture") + ", " + Count(validation.size(), "validation") + ", "
             + Count(steps, "step") + " per epoch, " + Count(options.epochs, "epoch"));
         result.notes.insert(result.notes.begin(), notes.begin(), notes.end());
@@ -683,6 +694,8 @@ private:
     fs::path folder, manifest;
     Checker check;
     OrderedJson controls = OrderedJson::array();
+    size_t shown = 0;    // display position of the next control
+    Json linearVolume;    // the curve measured by ParaNAM Trainer, if the project has one
     Json metadata = Json::object();
     std::vector<Row> train, validation;
     NewResult result;

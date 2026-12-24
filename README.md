@@ -4,6 +4,9 @@ A C++ trainer for parametric NAMs (HyperA2) on the GPU, with Vulkan and without 
 and the WAVs, and writes a `.pnam`. Job format, outputs and commands: [docs/job.md](docs/job.md). GPL-3.0 license; credits in
 [THIRD_PARTY.md](THIRD_PARTY.md).
 
+**A young project.** Trained so far on an AMD RX 7600 (Windows) and on one or two NVIDIA T4 (Linux, Kaggle); other cards with
+Vulkan should work but have not been tried. The job format may still gain keys. Listen to a model before you rely on it.
+
 ```
 bolt new FOLDER                         # writes the job for a folder of captures
 bolt train JOB [--data WAV_FOLDER] [--epochs 100] [--gpus 2]
@@ -25,7 +28,8 @@ bolt train my-pedal      # writes my-pedal/model.pnam
 ```
 
 If you captured with ParaNAM Trainer, point `bolt new` at the project folder instead: nothing to rename, and delays are already
-measured. Details: [docs/job.md](docs/job.md).
+measured, and a Linear Volume keeps its measured curve. Tried on a real project: a fuzz recorded with its Tone, Sustain and Volume.
+Details: [docs/job.md](docs/job.md).
 
 What it does: HyperA2 (Lite, Full or both), mse and dual_file_esr losses, MRSTFT, Adam, 16-bit, choice of the best model by
 validation, pause and resume. Anything else is rejected. `train_esr` is missing from the metadata.
@@ -67,7 +71,9 @@ drawn with characters. When the output goes to a file, plain lines are printed i
 
 You need the Vulkan SDK. After cloning: `git submodule update --init --recursive`.
 
-- **Windows:** Visual Studio 2022 and LLVM (`C:\Program Files\LLVM`), then `.\build.cmd`: the program is `build\bolt.exe`.
+- **Windows:** Visual Studio with the C++ tools and LLVM (`C:\Program Files\LLVM`), then `.\build.cmd`: the program is
+  `build\bolt.exe`. It needs a processor with AVX2 and a graphics driver with Vulkan, nothing else to install.
+  `python package.py` makes the zip to give to others.
 - **Linux:** CMake, Ninja, clang or g++: `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build --target bolt`.
   If the SDK does not include the loader, point to the system one: `-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so.1`.
 
@@ -99,7 +105,12 @@ job.
 python tests/check_job.py build/bolt.exe            # format, initial weights, errors: no GPU needed
 python tests/check_job.py build/bolt.exe --new      # bolt new
 python tests/check_job.py build/bolt.exe --train    # a training of a few seconds
+python tests/regression.py build/bolt.exe           # does it still learn the same way?
 ```
+
+The CI runs them all on every change, on a software Vulkan: `regression.py` repeats two small trainings and compares the ESR of
+every epoch with `regression.json`, within 1%. If a change to the results is wanted, `--write` updates the reference. Speed is not
+checked there: measure it with `a2_bench` on a real card.
 
 - Against ParaNAM Trainer (with its Python): `compare_engine.py` with `a2_step` (kernels), `compare_train.py` (gradients and
   parameters), `compare_export.py` (loudness and gain), `make_static_job.py` (a static job from a pair of WAVs).

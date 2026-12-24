@@ -1,7 +1,9 @@
 @echo off
 rem Builds Bolt with clang-cl (LLVM) and Visual Studio's Ninja. Usage: build.cmd [BUILD_FOLDER] (default: build\ next to this file)
 setlocal
-set VS=C:\Program Files\Microsoft Visual Studio\2022\Community
+set VS=
+for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VS=%%i
+if "%VS%"=="" echo Visual Studio with the C++ tools not found & exit /b 1
 set BUILD=%~1
 if "%BUILD%"=="" set BUILD=%~dp0build
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
