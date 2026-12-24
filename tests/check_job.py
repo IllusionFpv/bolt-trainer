@@ -66,8 +66,8 @@ def make_job(folder: Path) -> dict:
                               "spectral_weight": 0.0005}}}
 
 
-def run(exe, *args):
-    return subprocess.run([exe, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+def run(exe, *args, timeout=120):
+    return subprocess.run([exe, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
 def watch(exe, folder) -> str:

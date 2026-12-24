@@ -90,7 +90,7 @@ def main() -> int:
             job["training"].update(recipe)
             (folder / "job.json").write_text(json.dumps(job), "utf-8")
             write_order(folder / "order.txt", job)
-            r = run(exe, "train", folder, "--order", folder / "order.txt")
+            r = run(exe, "train", folder, "--order", folder / "order.txt", timeout=600)
             if r.returncode:
                 print(f"FAIL  {name}\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
                 failed += 1
