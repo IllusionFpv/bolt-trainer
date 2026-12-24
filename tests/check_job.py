@@ -324,6 +324,7 @@ def training(exe) -> Tests:
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
-    result = training(sys.argv[1]) if sys.argv[2:] == ["--addestra"] else reading(sys.argv[1], sys.argv[2:])
+    program = str(Path(sys.argv[1]).resolve())  # Windows non lancia un percorso relativo con le barre /
+    result = training(program) if sys.argv[2:] == ["--addestra"] else reading(program, sys.argv[2:])
     print(f"{result.count - result.failed} su {result.count}")
     raise SystemExit(int(result.failed > 0))
