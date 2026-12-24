@@ -3,6 +3,8 @@
 //       trains the job (job.json, docs/job.md). Writes next to it: model.pnam (the best one) and checkpoint.bin (at the
 //       end of each epoch); if the checkpoint is already there, resumes from it. Progress in progress.json; command.json
 //       {"action": "pause"|"stop"} stops it (control.h)
+// bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]
+//       writes job.json for a folder of captures, or for a ParaNAM Trainer project or dataset (new_job.h)
 // bolt check JOB [--data DIR] [--json]    can the job be trained? All the problems found; does not use the GPU
 // bolt watch JOB                          follows a running training, also one of another process
 // bolt --version
@@ -32,6 +34,7 @@
 #include "export.h"
 #include "gpu_a2.h"
 #include "job.h"
+#include "new_job.h"
 #include "wave.h"
 #include "screen.h"
 
@@ -636,7 +639,7 @@ public:
             {
                 std::printf("Epoch %zu/%zu: %zu steps, %.1f it/s, %.1f s + validation %.1f s | ESR Full=%s Lite=%s%s\n", epoch, epochs,
                     batches.size(), batches.size() / training, training, std::chrono::duration<double>(end - middle).count(),
-                    text(1, esrFull).c_str(), text(0, esrLite).c_str(), improved ? " (migliore)" : "");
+                    text(1, esrFull).c_str(), text(0, esrLite).c_str(), improved ? " (best)" : "");
                 PrintProfile(training, batches.size());
                 std::fflush(stdout);
             }
@@ -940,10 +943,62 @@ int CheckJob(const pnam::fs::path& path, const pnam::fs::path& dataDir, bool jso
 int Usage()
 {
     std::fprintf(stderr, "usage: bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2]\n"
+                         "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]\n"
                          "       bolt check JOB [--data DIR] [--json]\n"
                          "       bolt watch JOB\n"
                          "       bolt --version\n");
     return 2;
+}
+
+// Writes the job of a folder and tells what was chosen
+int NewJob(const std::vector<std::string>& args)
+{
+    pnam::NewOptions options;
+    for (size_t i = 1; i < args.size(); i++)
+    {
+        const std::string& option = args[i];
+        bool* flag = option == "--full-only" ? &options.fullOnly : option == "--16bit" ? &options.half : option == "--force" ? &options.force : nullptr;
+        if (flag)
+        {
+            *flag = true;
+            continue;
+        }
+        if ((option != "--name" && option != "--epochs" && option != "--delay") || i + 1 == args.size())
+        {
+            std::fprintf(stderr, i + 1 == args.size() && option.starts_with("--") ? "%s: unknown, or its value is missing\n" : "unknown option: %s\n",
+                option.c_str());
+            return Usage();
+        }
+        const std::string& value = args[++i];
+        if (option == "--name")
+        {
+            options.name = value;
+            continue;
+        }
+        const bool negative = option == "--delay" && value.starts_with("-");
+        const std::string digits = value.substr(negative);
+        if (digits.empty() || digits.size() > 7 || digits.find_first_not_of("0123456789") != std::string::npos
+            || (option == "--epochs" && std::stol(digits) == 0))
+        {
+            std::fprintf(stderr, "%s: invalid value \"%s\"\n", option.c_str(), value.c_str());
+            return Usage();
+        }
+        if (option == "--epochs")
+            options.epochs = std::stoul(digits);
+        else
+            options.delay = negative ? -std::stol(digits) : std::stol(digits);
+    }
+
+    pnam::NewResult made;
+    {
+        pnam::Loading loading("listening to the captures");
+        made = pnam::JobMaker::Make(args[0], options, std::ref(loading));
+    }
+    std::printf("Job written from: %s\n", made.source.c_str());
+    for (const std::string& note : made.notes)
+        std::printf("  %s\n", note.c_str());
+    std::printf("\nTo train it: bolt train \"%s\"\n", args[0].c_str());
+    return 0;
 }
 
 int main(int argc, char** argv)
@@ -959,7 +1014,7 @@ int main(int argc, char** argv)
 
     // Command and job; without a command it is train
     std::string command = "train";
-    if (args[0] == "train" || args[0] == "check" || args[0] == "watch")
+    if (args[0] == "train" || args[0] == "check" || args[0] == "watch" || args[0] == "new")
     {
         command = args[0];
         args.erase(args.begin());
@@ -972,7 +1027,7 @@ int main(int argc, char** argv)
     std::string gpus = std::getenv("PNAM_GPU") ? std::getenv("PNAM_GPU") : "1";
     size_t epochs = 0;
     bool json = false;
-    for (size_t i = 1; i < args.size(); i++)
+    for (size_t i = 1; i < args.size() && command != "new"; i++)    // new reads its own
     {
         const std::string option = args[i];
         if (option == "--json" && command == "check")
@@ -1010,6 +1065,8 @@ int main(int argc, char** argv)
     bool started = false;    // from here on an error is also written to progress.json
     try
     {
+        if (command == "new")
+            return NewJob(args);
         if (command == "check")
             return CheckJob(path, dataDir, json);
         const pnam::fs::path inner = pnam::fs::is_directory(path / "job") ? path / "job" : path;    // the folder that contains job/

@@ -1,6 +1,7 @@
 """Bolt's job (job.json, docs/job.md): model, initial weights and checks. No GPU, standard library only.
 
   python check_job.py PATH/bolt.exe [TEMPLATE.json ...]
+  python check_job.py PATH/bolt.exe --new         bolt new: folders of WAVs, ParaNAM datasets and projects
   python check_job.py PATH/bolt.exe --train       a tiny training on the GPU (a few seconds): finish, resume, changed
                                                   validations, changed network, error
 TEMPLATE.json = {"model": model.json, "template": fast-cpu-template.json} from ParaNAM Trainer: the model written by Bolt for
@@ -24,12 +25,12 @@ RATE = 48000
 RF = 6346
 
 
-def write_wav(path: Path, samples, rate=RATE, channels=1) -> None:
+def write_wav(path: Path, samples, rate=RATE, channels=1, times=1) -> None:
     with wave.open(str(path), "wb") as w:
         w.setnchannels(channels)
         w.setsampwidth(2)
         w.setframerate(rate)
-        w.writeframes(array.array("h", [int(max(-1, min(1, v)) * 32000) for v in samples]).tobytes())
+        w.writeframes(array.array("h", [int(max(-1, min(1, v)) * 32000) for v in samples]).tobytes() * times)
 
 
 def make_job(folder: Path) -> dict:
@@ -135,6 +136,7 @@ class Tests:
         if not good:
             self.failed += 1
             print(f"FAIL  {name} {detail}")
+        return good
 
 
 def differences(a, b, where=""):
@@ -288,6 +290,139 @@ def reading(exe, templates) -> Tests:
     return test
 
 
+def making(exe) -> Tests:
+    """bolt new: from the names of the WAVs, from a ParaNAM dataset and from a ParaNAM project."""
+    test = Tests()
+    rng = random.Random(2)
+    piece = [0.2 * rng.gauss(0, 1) for _ in range(RATE)]
+
+    def wav(path, gain, seconds=24, rate=RATE):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_wav(path, [gain * v for v in piece], rate, times=seconds)
+
+    def new(folder, *args):
+        r = run(exe, "new", folder, *args)
+        made = (folder if folder.is_dir() else folder.parent) / "job.json"
+        return r, json.loads(made.read_text("utf-8")) if r.returncode == 0 else {}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "nèw"
+        named = root / "My pedal"
+        wav(named / "input.wav", 1)
+        for name, gain in (("t1_gain-0_mode-fat_mid-cut--3_volts-9", 0), ("t2_gain-2.5_mode-thin_mid-cut-3_volts-9", 0.3),
+                           ("t3c_gain-10_mode-fat_mid-cut-0_volts-9", 0.5), ("v1_gain-5_mode-thin_mid-cut-1.5_volts-9", 0.4),
+                           ("v2_gain-0_mode-thin_mid-cut-0_volts-9", 0)):
+            wav(named / f"{name}.wav", gain)
+        r, job = new(named, "--epochs", "7", "--delay", "-5")
+        test("new: from the names", r.returncode == 0, r.stderr)
+        if job:
+            controls = {c["name"]: c for c in job["controls"]}
+            test("new: controls", list(controls) == ["Gain", "Mode", "Mid-cut"] and [controls["Gain"][k] for k in ("min", "max", "default")] == [0, 10, 5]
+                 and [controls["Mid-cut"][k] for k in ("min", "max")] == [-3, 3] and controls["Mode"]["positions"] == ["fat", "thin"], controls)
+            rows = job["data"]["train"]
+            test("new: settings", [q["controls"] for q in rows] == [{"Gain": 0, "Mode": "fat", "Mid-cut": -3}, {"Gain": 2.5, "Mode": "thin", "Mid-cut": 3},
+                                                                     {"Gain": 10, "Mode": "fat", "Mid-cut": 0}], rows)
+            test("new: only the silent one is mute", [q.get("mute", False) for q in rows] == [True, False, False] and "silent capture" in r.stdout, r.stdout)
+            test("new: silent validation left out", [q["file"][:2] for q in job["data"]["validation"]] == ["v1"])
+            test("new: delay, epochs, name", all(q["delay"] == -5 for q in rows) and job["training"]["epochs"] == 7 and job["metadata"]["name"] == "My pedal", job["metadata"])
+            steps = 3 * ((24 * RATE - 19 * RATE - 5 - RF + 1) // 8192 // 16)
+            test("new: learning rate", abs(job["training"]["network_rate"]["every"] - 62 * math.sqrt(steps / 62)) < 1e-9, job["training"])
+        test("new: the check agrees", run(exe, "check", named).returncode == 0)
+        before = (named / "job.json").read_bytes()
+        test("new: does not overwrite", new(named)[0].returncode == 3 and (named / "job.json").read_bytes() == before)
+        r, job = new(named, "--force", "--full-only", "--16bit", "--name", "Other")
+        test("new: options", bool(job) and job["model"]["widths"] == ["full"] and job["training"]["half_precision"] and job["metadata"]["name"] == "Other", r.stderr)
+
+        plain = root / "plain"
+        wav(plain / "input.wav", 1)
+        for i in range(17):
+            wav(plain / f"drive-{i * 0.625:g}.wav", 0.1 + i / 50)
+        r, job = new(plain)
+        if test("new: without validations", bool(job), r.stderr):
+            held = [q["controls"]["Drive"] for q in job["data"]["validation"]]
+            test("new: some set aside, not at the ends", len(held) == 2 and all(0 < v < 10 for v in held) and len(job["data"]["train"]) == 15
+                 and not {q["file"] for q in job["data"]["train"]} & {q["file"] for q in job["data"]["validation"]}, held)
+
+        def broken(name, words, files, *args):
+            folder = root / name
+            for file, seconds in files.items():
+                wav(folder / file, 0.3, seconds)
+            r, _ = new(folder, *args)
+            test(f"new: {name}", r.returncode == 3 and all(w in r.stderr for w in words) and not list(folder.glob("job.json*")), r.stderr)
+
+        broken("no input", ["input.wav"], {"gain-1.wav": 24, "gain-2.wav": 24})
+        broken("no captures", ["no captures"], {"input.wav": 24})
+        broken("name without settings", ["take three.wav"], {"input.wav": 24, "gain-1.wav": 24, "take three.wav": 24})
+        broken("other controls", ["gain-2_tone-3.wav"], {"input.wav": 24, "gain-1.wav": 24, "gain-2_tone-3.wav": 24})
+        broken("nothing changes", ["ever changes"], {"input.wav": 24, "a_gain-1.wav": 24, "b_gain-1.wav": 24})
+        broken("too short", ["too short"], {"input.wav": 20, "gain-1.wav": 20, "gain-2.wav": 20})
+        broken("other length", ["different lengths"], {"input.wav": 24, "gain-1.wav": 24, "gain-2.wav": 23})
+        for args in ((), ("--epochs",), ("--epochs", "0"), ("--delay", "x"), ("--what", "1"), ("--json",)):
+            test(f"new: wrong command {args}", run(exe, "new", *([plain] if args else []), *args).returncode == 2)
+
+        # ParaNAM's dataset: validations on their own, shorter input; then the same captures as a project
+        audio = root / "paranam" / "audio"
+        wav(audio.parent / "input-trunc-with-validation.wav", 1)
+        wav(audio.parent / "validation.wav", 1, 7)
+        for name, gain, seconds in (("a", 0.2, 24), ("b", 0.5, 24), ("v", 0.3, 7)):
+            wav(audio / f"{name}.wav", gain, seconds)
+        dataset = {"format": "paranam.capture-dataset", "version": 1, "name": "Amp", "input_signal": "trunc", "output_level_dbu": 38, "metadata": {"modeled_by": "me"},
+                   "controls": [{"type": "knob", "name": "Gain", "min": 0, "max": 12, "is_gain": True}, {"type": "switch", "name": "Bright", "positions": ["Off", "On"]}],
+                   "captures": [{"split": "train", "params": {"Gain": 1, "Bright": "Off"}, "path": "audio/a.wav", "delay": 9},
+                                {"split": "train", "params": {"Gain": 11, "Bright": 1}, "path": "audio/b.wav"},
+                                {"split": "validation", "params": {"Gain": 6, "Bright": "On"}, "path": "audio/v.wav"}]}
+        file = audio.parent / "amp.json"
+
+        def imported(change=lambda d: None):
+            data = copy.deepcopy(dataset)
+            change(data)
+            file.write_text(json.dumps(data), "utf-8")
+            return new(audio.parent, "--force")
+
+        r, job = imported()
+        if test("new: dataset", bool(job), r.stderr):
+            data = job["data"]
+            test("new: dataset, captures", data["input"] == "input-trunc-with-validation.wav" and data["train_range"] == [10, -9]
+                 and data["validation_range"] == [None, None] and data["validation"][0]["input"] == "validation.wav"
+                 and [q.get("delay") for q in data["train"]] == [9, None], data)
+            test("new: dataset, metadata", job["metadata"] == {"name": "Amp", "modeled_by": "me", "output_level_dbu": 38}, job["metadata"])
+        for name, change, words in (
+                ("version", lambda d: d.update(version=2), ["version 2"]),
+                ("unknown key", lambda d: d["captures"][0].update(gain=2), ["captures[0]", "gain"]),
+                ("value out of range", lambda d: d["captures"][0]["params"].update(Gain=13), ["Gain"]),
+                ("signal not there", lambda d: d.update(input_signal="tts"), ["tts-input-v11.wav"])):
+            r, _ = imported(change)
+            test(f"new: dataset, {name}", r.returncode == 3 and all(w in r.stderr for w in words), r.stderr)
+
+        project = {"version": 1, "capture_type": "parametric", "name": "Rig", "user_metadata": {"gear_make": "me"}, "input_level_dbu": 12.5,
+                   "knobs": [{"type": "knob", "name": "Gain", "min": 0, "max": 12, "step": 0.5, "default": None, "clean_volume": False},
+                             {"type": "switch", "name": "Bright", "enum_names": ["Off", "On"], "default": 1}]}
+        row = {"ny": 8192, "start_seconds": 0.0, "stop_seconds": None}
+        captures = {"type": "parametric", "common": {"delay": 0},
+                    "train": [dict(row, x_path="input-trunc-with-validation.wav", y_path="audio/a.wav", delay=9, params={"Gain": 1, "Bright": "Off"}),
+                              dict(row, x_path="input-trunc-with-validation.wav", y_path="audio/b.wav", delay=0, y_scale=0.5, params={"Gain": 11, "Bright": "On"},
+                                   stop_seconds=-9.4)],
+                    "validation": [dict(row, x_path="validation.wav", y_path="audio/v.wav", delay=3, params={"Gain": 6, "Bright": "On"})]}
+        (audio.parent / "data.json").write_text(json.dumps(captures), "utf-8")
+
+        def opened(**change):
+            (audio.parent / "capture_project.json").write_text(json.dumps({**project, **change}), "utf-8")
+            return new(audio.parent, "--force")
+
+        r, job = opened()
+        if test("new: project before dataset", bool(job) and "project" in r.stdout, r.stdout + r.stderr):
+            a, b = job["data"]["train"]
+            test("new: project, captures", a["delay"] == 9 and "range" not in a and b["range"] == [10, -9.4] and b["output_scale"] == 0.5
+                 and job["data"]["validation"][0]["delay"] == 3 and job["data"]["validation_range"] == [0, None], job["data"])
+            test("new: project, controls", job["controls"][0]["default"] == 6 and job["controls"][0]["step"] == 0.5 and job["controls"][1]["default"] == 1
+                 and job["metadata"] == {"name": "Rig", "gear_make": "me", "input_level_dbu": 12.5}, job["controls"])
+        for name, change, words in (("other version", {"version": 2}, ["version 2"]), ("static", {"capture_type": "static"}, ["parametric"]),
+                                    ("Linear Volume", {"knobs": [dict(project["knobs"][0], clean_volume=True)]}, ["Linear Volume"])):
+            r, _ = opened(**change)
+            test(f"new: project, {name}", r.returncode == 3 and all(w in r.stderr for w in words), r.stderr)
+    return test
+
+
 def training(exe) -> Tests:
     test = Tests()
     with tempfile.TemporaryDirectory() as tmp:
@@ -345,6 +480,6 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     program = str(Path(sys.argv[1]).resolve())  # Windows does not start a relative path with forward slashes
-    result = training(program) if sys.argv[2:] == ["--train"] else reading(program, sys.argv[2:])
+    result = training(program) if sys.argv[2:] == ["--train"] else making(program) if sys.argv[2:] == ["--new"] else reading(program, sys.argv[2:])
     print(f"{result.count - result.failed} of {result.count}")
     raise SystemExit(int(result.failed > 0))

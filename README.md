@@ -5,10 +5,27 @@ and the WAVs, and writes a `.pnam`. Job format, outputs and commands: [docs/job.
 [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ```
+bolt new FOLDER                         # writes the job for a folder of captures
 bolt train JOB [--data WAV_FOLDER] [--epochs 100] [--gpus 2]
 bolt check JOB [--json]                 # can it be trained? all the problems found, without a GPU
 bolt watch JOB                          # follows a training of another process
 ```
+
+## From captures to a model
+
+Put in a folder `input.wav`, the signal you played through the pedal, and the captures, with the knobs in their names:
+
+```
+input.wav   drive-0_tone-5.wav   drive-4.5_tone-7.wav   drive-10_tone-2.wav   ...
+```
+
+```
+bolt new my-pedal        # finds the knobs, sets some captures aside for validation, writes job.json
+bolt train my-pedal      # writes my-pedal/model.pnam
+```
+
+If you captured with ParaNAM Trainer, point `bolt new` at the project folder instead: nothing to rename, and delays are already
+measured. Details: [docs/job.md](docs/job.md).
 
 What it does: HyperA2 (Lite, Full or both), mse and dual_file_esr losses, MRSTFT, Adam, 16-bit, choice of the best model by
 validation, pause and resume. Anything else is rejected. `train_esr` is missing from the metadata.
@@ -62,6 +79,7 @@ You need the Vulkan SDK. After cloning: `git submodule update --init --recursive
 - `core/a2.h`: the A2 on the cpugrad backend. `core/gpu_a2.h`: on the GPU, weights written at every step and gradients read
   back (in the order of `.nam` files); `Forward`/`Backward` and `Step` (a whole step in a single submission).
 - `core/hypernet.h`: hypernetwork and Adam. `core/bolt_job.h`: `job.json`, its checks, model structure and initial weights.
+  `core/new_job.h`: `bolt new`.
   `core/job.h`: captures, WAVs and ParaNAM Trainer's job. `core/export.h`: `.pnam`, `.nam`, loudness and gain, checkpoint.
   `core/control.h`: progress and commands (`progress.json`, `command.json`).
 - `deps/cpugrad`: a fork of cpugrad, branch `pnam`. Differences from the original: spectral convergence in the MRSTFT (three
@@ -79,6 +97,7 @@ job.
 
 ```
 python tests/check_job.py build/bolt.exe            # format, initial weights, errors: no GPU needed
+python tests/check_job.py build/bolt.exe --new      # bolt new
 python tests/check_job.py build/bolt.exe --train    # a training of a few seconds
 ```
 

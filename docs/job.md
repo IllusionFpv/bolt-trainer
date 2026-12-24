@@ -1,7 +1,38 @@
 # Bolt's job: format, outputs, commands
 
 A folder with a `job.json` and the WAVs (or a path to the WAVs). Whoever prepares the job chooses the recipe and the control
-settings; Bolt trains and writes the `.pnam`.
+settings; Bolt trains and writes the `.pnam`. `bolt new` prepares one from a folder of captures.
+
+## Making a job: `bolt new FOLDER`
+
+It writes `FOLDER/job.json`, with paths relative to the folder, and tells what it chose. It looks for, in this order:
+
+1. **A ParaNAM Trainer project** (`capture_project.json`): controls and metadata from there; captures, delays and gains from the
+   `data.json` that ParaNAM Trainer keeps next to it. The project is not modified. Only parametric projects, without Linear Volume.
+2. **A ParaNAM capture dataset** (a JSON file with `"format": "paranam.capture-dataset"`, version 1). Its stimuli are not part
+   of Bolt: copy `standard.wav`, `validation.wav` and so on next to it.
+3. **WAVs named after their settings:** `input.wav`, the signal played through the device, and the captures:
+
+```
+input.wav
+drive-0_tone-5_mode-fat.wav
+drive-4.5_tone-7_mode-thin.wav
+v1_drive-3_tone-2_mode-fat.wav
+```
+
+- `name-value`, separated by `_`. Only numbers = a knob, anything else = a switch. A control that never changes is left out.
+- Knob range: 0..1 or 0..10 if the values fit, otherwise what the captures cover. Check it, and correct `min` and `max` if needed.
+- A first part such as `v1` or `val` marks a validation. Without any, one capture in eight is set aside, away from the ends of
+  the knobs; with fewer than eight, the validation is the last 9 seconds of every capture.
+- Training uses the input from second 10 to 9 seconds before the end, like NAM's own inputs.
+- The captures must be aligned with the input. If they are all late by the same amount, `--delay SAMPLES`.
+
+Whatever the source, a capture that never goes above -90 dBFS is trained as `mute`, and is listed: a knob at zero is not always
+silent, so check that it is right. Silent validations are left out. Then the job goes through the same checks as `bolt check`, and
+nothing is written if it cannot be trained. An existing `job.json` is only replaced with `--force`.
+
+The recipe is ParaNAM Trainer's Default (hypernetwork 16, rank 4), Lite and Full, 32-bit, 100 epochs; `--full-only`, `--16bit`,
+`--epochs N` and `--name NAME` change it. For everything else, edit the job: it is a text file.
 
 ## Rules
 
@@ -118,6 +149,7 @@ longer be compared.
 | Command | What it does |
 |---|---|
 | `bolt train JOB [--data DIR] [--epochs N] [--gpus 1\|2]` | trains, or resumes if there is a checkpoint |
+| `bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]` | writes the job of a folder of captures |
 | `bolt check JOB [--data DIR] [--json]` | can the job be trained? Lists **all** the reasons why not, without using the GPU |
 | `bolt watch JOB` | follows a training of another process |
 | `bolt --version` | version of the job format |
