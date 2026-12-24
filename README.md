@@ -45,7 +45,8 @@ copia del job, non quello di ParaNAM.
 
 Avanzamento e comandi (`core/control.h`): scrive `progress.json` e `resume-0.json` e legge `command.json`
 ({"action": "pause" | "stop"}), come il worker di ParaNAM; l'epoca a metà si butta. Nello studio:
-`vforge set A/D 'addestramento.motore="bolt"'` (solo PC; `scripts/train_pc/vulkan_job.py --bolt` prepara il job).
+`vforge set A/D 'addestramento.motore="bolt"'` (sul PC il job lo scrive `vforge pack` e lo lancia
+`scripts/train_pc/bolt_job.py`; in cloud lo prepara ancora `vulkan_job.py --bolt`).
 
 **16 bit** (spento di serie): con l'opzione «16 bit» della ricetta (`fast_cpu_vulkan_16bit` nel job) attivazioni in fp16 e
 gradienti di strato in bf16, conti in fp32: circa +45% (ds1a, RX 7600: 125 → 182 it/s). Serve `storageBuffer16BitAccess`.
