@@ -1207,7 +1207,7 @@ int main(int argc, char** argv)
         return Usage();
     if (args[0] == "--version")
     {
-        std::printf("Bolt, job version %d\n", pnam::JobVersion);
+        std::printf("Bolt %s, job version %d\n", BOLT_VERSION, pnam::JobVersion);
         return 0;
     }
 

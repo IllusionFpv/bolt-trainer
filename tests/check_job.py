@@ -14,6 +14,7 @@ import json
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -269,7 +270,7 @@ def reading(exe, templates) -> Tests:
         file.write_text(json.dumps(dict(good, data=dict(good["data"], folder="gone"))), "utf-8")
         shown = watch(exe, folder)
         test("watch without the WAVs", "opening the job" in shown and "it/s" in shown, shown[-300:])
-        test("version", run(exe, "--version").returncode == 0)
+        test("version", re.match(r"Bolt \d+\.\d+\.\d+, job version \d+", run(exe, "--version").stdout) is not None)
 
         first, again = model(good), model(good, "other.json")
         test("same seed, same weights", first == again and "model" in first, first.get("error"))

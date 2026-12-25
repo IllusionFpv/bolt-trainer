@@ -15,6 +15,14 @@ bolt watch JOB                          # follows a training of another process
 bolt bench [--gpus 2] [--json]          # how fast is this card? needs no captures
 ```
 
+## Download
+
+**Windows:** `bolt-windows-x64.zip` from the [releases](https://github.com/IllusionFpv/bolt-trainer/releases). Unzip it and run
+`bolt.exe` from a terminal: nothing to install. It needs a processor with AVX2 and a graphics driver with Vulkan. The program is not
+signed, so Windows may warn you the first time. Start with `bolt bench`, which tells whether your card works.
+
+**Linux:** build it from source, see [Building](#building).
+
 ## From captures to a model
 
 Put in a folder `input.wav`, the signal you played through the pedal, and the captures, with the knobs in their names:
