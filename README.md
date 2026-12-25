@@ -89,7 +89,7 @@ You need the Vulkan SDK. After cloning: `git submodule update --init --recursive
   `core/job.h`: captures, WAVs and ParaNAM Trainer's job. `core/export.h`: `.pnam`, `.nam`, loudness and gain, checkpoint.
   `core/control.h`: progress and commands (`progress.json`, `command.json`).
 - `deps/cpugrad`: a fork of cpugrad, branch `pnam`. Differences from the original: spectral convergence in the MRSTFT (three
-  more kernels), waveform loss, 16-bit activations.
+  more kernels), waveform loss, 16-bit activations. How to bring in Mike's updates: [docs/cpugrad.md](docs/cpugrad.md).
 
 **16-bit** (`half_precision`, off by default): fp16 activations and bf16 layer gradients, computed in fp32; input, output,
 loss, spectra, weights and Adam stay in fp32. About +45% on an RX 7600 (125 → 182 it/s, Full + Lite). It needs
