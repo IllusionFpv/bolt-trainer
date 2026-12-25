@@ -7,6 +7,7 @@
 //       writes job.json for a folder of captures, or for a ParaNAM Trainer project or dataset (new_job.h)
 // bolt check JOB [--data DIR] [--json]    can the job be trained? All the problems found; does not use the GPU
 // bolt watch JOB                          follows a running training, also one of another process
+// bolt bench [--gpus 1|2] [--seconds N] [--json]    how fast this card trains: needs no job
 // bolt --version
 // Exit code: 0 finished, paused or stopped; 1 error; 2 wrong command; 3 invalid job.
 //
@@ -157,26 +158,30 @@ void Describe(pnam::Screen& screen, const pnam::Job& job, const pnam::fs::path& 
 class Trainer
 {
 public:
-    // gpus: "2" = batch split across two GPUs; "test" = the same GPU opened twice (a check)
+    // gpus: "2" = batch split across two GPUs; "test" = the same GPU opened twice (a check). Without a stimulus (bolt bench) it
+    // cannot write a model, and prints nothing
     Trainer(pnam::Job& job, const pnam::fs::path& stimulusPath, const std::string& gpus) :
-        job(job), stimulus(pnam::ReadWav(stimulusPath, job.sampleRate))
+        job(job), stimulus(stimulusPath.empty() ? Vector() : pnam::ReadWav(stimulusPath, job.sampleRate))
     {
+        const bool quiet = stimulusPath.empty();
         std::map<std::pair<std::string, size_t>, std::vector<uint32_t>> seen;
         data.Add(job.train, seen);
         data.Add(job.validation, seen);
         data.values.resize(data.values.size() + job.frames + pnam::ReceptiveField);    // tail for the last windows
 
-        std::printf("Data on the GPU: %.0f MB per network\n", data.values.size() * sizeof(float) / 1e6);
-        if (job.half)
+        if (!quiet)
+            std::printf("Data on the GPU: %.0f MB per network\n", data.values.size() * sizeof(float) / 1e6);
+        if (job.half && !quiet)
             std::printf("fp16 activations, bf16 layer gradients\n");
         if (gpus == "2" || gpus == "test")
         {
             if (job.batch % 2)
                 throw std::runtime_error("with two GPUs the batch must be even");
             second = std::make_unique<gpugrad::GpuDevice>(false, false, gpus == "2" ? 1 : 0);
-            std::printf("Batch split: %s + %s\n", device.GetName().c_str(), second->GetName().c_str());
+            if (!quiet)
+                std::printf("Batch split: %s + %s\n", device.GetName().c_str(), second->GetName().c_str());
         }
-        if (!job.active[0] || !job.active[1])
+        if (!quiet && (!job.active[0] || !job.active[1]))
             std::printf("Training only %s\n", job.active[1] ? "Full" : "Lite");
         if (job.active[0])
         {
@@ -946,8 +951,202 @@ int Usage()
                          "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]\n"
                          "       bolt check JOB [--data DIR] [--json]\n"
                          "       bolt watch JOB\n"
+                         "       bolt bench [--gpus 1|2] [--seconds N] [--json]\n"
                          "       bolt --version\n");
     return 2;
+}
+
+// A made-up job with Bolt's usual sizes: three knobs, a hypernetwork of 16 with rank 4, batch 16, windows of 8192 samples and
+// four captures of 30 s. It distorts noise, so the numbers stay those of a training.
+pnam::Job BenchJob(bool lite, bool full, bool half)
+{
+    pnam::Json controls = pnam::Json::array();
+    for (const char* name : { "Drive", "Tone", "Level" })
+        controls.push_back({ { "name", name }, { "type", "knob" }, { "min", 0 }, { "max", 10 }, { "default", 5 } });
+    pnam::Hypernetwork hyper;
+    hyper.hidden = { 16 };
+
+    pnam::Job job;
+    pnam::Model model = pnam::BuildModel(controls, pnam::Json::object(), hyper, 0.01, job.sampleRate, job.seed);
+    for (size_t side = 0; side < 2; side++)
+        job.branches[side] = pnam::LoadBranch(model.payload, side, model.shapes, job.headScale[side]);
+    job.active[0] = lite;
+    job.active[1] = full;
+    job.half = half;
+    job.mrstftWeight = 0.0005;
+    job.decay = 4e-5;
+    job.clip = 1;
+
+    pnam::Random random(1);
+    Vector input((size_t)job.sampleRate * 30);
+    float last = 0;
+    for (float& v : input)
+        v = last = 0.97f * last + random.Normal(0.06);
+    for (int c = 0; c < 4; c++)
+    {
+        pnam::Capture capture;
+        capture.input = capture.target = input;
+        for (float& v : capture.target)
+            v = 0.5f * std::tanh((1 + 2 * c) * v);
+        capture.controls = { c / 1.5f - 1, 0, 0 };
+        job.train.push_back(std::move(capture));
+    }
+    return job;
+}
+
+struct Speed
+{
+    double rate = 0;      // steps per second: the median of the rounds
+    double spread = 0;    // (fastest - slowest) / median
+};
+
+// The speed of the same step as bolt train: hypernetwork, GPU, Adam
+Speed MeasureSpeed(bool lite, bool full, bool half, const std::string& gpus, double seconds)
+{
+    using Clock = std::chrono::steady_clock;
+    auto since = [](Clock::time_point from) { return std::chrono::duration<double>(Clock::now() - from).count(); };
+
+    pnam::Job job = BenchJob(lite, full, half);
+    Trainer trainer(job, {}, gpus);
+    std::mt19937 rand(1);
+    const size_t windows = (job.train[0].input.size() - pnam::ReceptiveField) / job.frames;
+    std::vector<Window> batch(job.batch);
+    size_t steps = 0;
+    auto step = [&]
+        {
+            for (Window& w : batch)
+                w = { steps % job.train.size(), rand() % windows * job.frames };
+            trainer.Step(batch.data());
+            steps++;
+        };
+
+    // Not counted: the first steps of each capture record the GPU's commands, and the card has to speed up
+    for (const auto begin = Clock::now(); steps < 2 * job.train.size() || since(begin) < seconds / 4;)
+        step();
+
+    std::vector<double> rates;
+    for (int round = 0; round < 5; round++)
+    {
+        size_t done = 0;
+        const auto begin = Clock::now();
+        do
+            step(), done++;
+        while (since(begin) < seconds / 5);
+        rates.push_back(done / since(begin));
+    }
+    for (size_t side = 0; side < 2; side++)
+        for (const Vector& values : job.branches[side].params)
+            if (!std::all_of(values.begin(), values.end(), [](float v) { return std::isfinite(v); }))
+                throw std::runtime_error(std::string("the training gives numbers that are not finite in ") + (half ? "16" : "32")
+                    + "-bit: the graphics driver may be faulty, try updating it");
+
+    std::sort(rates.begin(), rates.end());
+    return { rates[2], (rates.back() - rates.front()) / rates[2] };
+}
+
+// How fast this card trains, without a job or WAVs
+int Bench(const std::vector<std::string>& args)
+{
+    bool json = false;
+    double seconds = 5;
+    std::string gpus = std::getenv("PNAM_GPU") ? std::getenv("PNAM_GPU") : "1";
+    for (size_t i = 0; i < args.size(); i++)
+    {
+        const std::string value = i + 1 < args.size() ? args[i + 1] : "";
+        if (args[i] == "--json")
+            json = true;
+        else if (args[i] == "--gpus" && (value == "1" || value == "2"))
+            gpus = value, i++;
+        else if (args[i] == "--seconds" && !value.empty() && value.size() < 4 && value.find_first_not_of("0123456789") == std::string::npos
+            && std::stoi(value) > 0)
+            seconds = std::stoi(value), i++;
+        else
+        {
+            const bool known = args[i] == "--gpus" || args[i] == "--seconds";
+            std::fprintf(stderr, known ? "%s: missing or invalid value\n" : "unknown option: %s\n", args[i].c_str());
+            return Usage();
+        }
+    }
+
+    gpugrad::GpuDeviceInfo info;
+    bool can16 = false;
+    std::vector<std::string> names;
+    {
+        const gpugrad::GpuDevice device;
+        info = device.GetInfo();
+        can16 = device.HasStorage16();
+        names.push_back(info.Name);
+        if (gpus != "1")
+        {
+            std::unique_ptr<gpugrad::GpuDevice> second;
+            try
+            {
+                second = std::make_unique<gpugrad::GpuDevice>(false, false, gpus == "2" ? 1 : 0);
+            }
+            catch (const std::exception& e)
+            {
+                throw std::runtime_error("the second card cannot be used (" + std::string(e.what()) + ")");
+            }
+            can16 = can16 && second->HasStorage16();
+            names.push_back(second->GetName());
+        }
+    }
+    const pnam::Job sizes{};
+    pnam::Json results = pnam::Json::array();
+    if (!json)
+    {
+        std::printf("%s%s (%s, %.0f GB)\n%s, Vulkan %s\n\nTraining steps per second (it/s), batch %zu, windows of %zu samples:\n\n"
+                    "%-14s%10s%10s\n", names[0].c_str(), names.size() > 1 ? (" + " + names[1]).c_str() : "", info.Type.c_str(),
+            info.MemoryBytes / 1073741824.0, info.Driver.c_str(), info.VulkanVersion.c_str(), sizes.batch, sizes.frames, "", "32-bit", "16-bit");
+        std::fflush(stdout);
+    }
+
+    double worst = 0;
+    static const struct { const char* name; const char* key; bool lite, full; } networks[] = {
+        { "Full + Lite", "full+lite", true, true }, { "Full", "full", false, true }, { "Lite", "lite", true, false } };
+    for (const auto& network : networks)
+    {
+        if (!json)
+            std::printf("%-14s", network.name), std::fflush(stdout);
+        double first = 0;
+        for (const bool half : { false, true })
+        {
+            if (half && !can16)
+            {
+                if (!json)
+                    std::printf("%10s", "-");
+                continue;
+            }
+            const Speed speed = MeasureSpeed(network.lite, network.full, half, gpus, seconds);
+            worst = std::max(worst, speed.spread);
+            results.push_back({ { "network", network.key }, { "bits", half ? 16 : 32 }, { "it_per_s", speed.rate }, { "spread", speed.spread } });
+            if (json)
+                continue;
+            std::printf("%10.1f", speed.rate);
+            if (half)
+                std::printf("   (%+.0f%%)", 100 * (speed.rate / first - 1));
+            first = speed.rate;
+            std::fflush(stdout);
+        }
+        if (!json)
+            std::printf("\n");
+    }
+
+    if (json)
+        std::printf("%s\n", pnam::Json({ { "gpus", names }, { "type", info.Type }, { "driver", info.Driver }, { "vulkan", info.VulkanVersion },
+            { "memory_bytes", info.MemoryBytes }, { "half_precision", can16 }, { "batch", sizes.batch }, { "window", sizes.frames },
+            { "results", results } }).dump(1, ' ', false, pnam::Json::error_handler_t::replace).c_str());
+    else
+    {
+        std::printf("\n");
+        if (!can16)
+            std::printf("No 16-bit: this card or its driver cannot store 16-bit numbers (storageBuffer16BitAccess).\n");
+        if (info.Type != "discrete")
+            std::printf("This is not a dedicated graphics card: training will be slow.\n");
+        if (worst > 0.1)
+            std::printf("The speed changed by up to %.0f%% during a measurement: close what else uses the card and try again.\n", 100 * worst);
+    }
+    return 0;
 }
 
 // Writes the job of a folder and tells what was chosen
@@ -1010,6 +1209,20 @@ int main(int argc, char** argv)
     {
         std::printf("Bolt, job version %d\n", pnam::JobVersion);
         return 0;
+    }
+
+    if (args[0] == "bench")
+    {
+        try
+        {
+            return Bench({ args.begin() + 1, args.end() });
+        }
+        catch (const std::exception& e)
+        {
+            std::fflush(stdout);
+            std::fprintf(stderr, "\nerror: %s\n", e.what());
+            return 1;
+        }
     }
 
     // Command and job; without a command it is train

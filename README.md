@@ -12,6 +12,7 @@ bolt new FOLDER                         # writes the job for a folder of capture
 bolt train JOB [--data WAV_FOLDER] [--epochs 100] [--gpus 2]
 bolt check JOB [--json]                 # can it be trained? all the problems found, without a GPU
 bolt watch JOB                          # follows a training of another process
+bolt bench [--gpus 2] [--json]          # how fast is this card? needs no captures
 ```
 
 ## From captures to a model
@@ -35,6 +36,19 @@ What it does: HyperA2 (Lite, Full or both), mse and dual_file_esr losses, MRSTFT
 validation, pause and resume. Anything else is rejected. `train_esr` is missing from the metadata.
 
 ![Bolt training a parametric model: ESR curves of Full and Lite, speed and progress](docs/images/progress.gif)
+
+## How fast is your card?
+
+`bolt bench` times the same step as `bolt train`, on made-up data, in about 40 s. An RX 7600:
+
+```
+                  32-bit    16-bit
+Full + Lite        125.3     184.2   (+47%)
+Full               174.2     271.4   (+56%)
+Lite               462.8     592.4   (+28%)
+```
+
+Close games and other programs that use the card first. `--json` is for comparing versions or cards.
 
 ## The screen
 
@@ -110,9 +124,9 @@ python tests/regression.py build/bolt.exe           # does it still learn the sa
 
 The CI runs them all on every change, on a software Vulkan: `regression.py` repeats two small trainings and compares the ESR of
 every epoch with `regression.json`, within 1%. If a change to the results is wanted, `--write` updates the reference. Speed is not
-checked there: measure it with `a2_bench` on a real card.
+checked there: measure it with `bolt bench` on a real card, before and after.
 
 - Against ParaNAM Trainer (with its Python): `compare_engine.py` with `a2_step` (kernels), `compare_train.py` (gradients and
   parameters), `compare_export.py` (loudness and gain), `make_static_job.py` (a static job from a pair of WAVs).
-- `a2_bench`: it/s. `watch_logs.py NAME=FILE.log ...`: follows a comparison between trainers live.
+- `watch_logs.py NAME=FILE.log ...`: follows a comparison between trainers live.
 - In the test programs `PNAM_16BIT=1` turns 16-bit on.

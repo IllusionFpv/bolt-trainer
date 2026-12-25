@@ -154,6 +154,7 @@ longer be compared.
 | `bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]` | writes the job of a folder of captures |
 | `bolt check JOB [--data DIR] [--json]` | can the job be trained? Lists **all** the reasons why not, without using the GPU |
 | `bolt watch JOB` | follows a training of another process |
+| `bolt bench [--gpus 1\|2] [--seconds N] [--json]` | how fast this card trains, in 32 and 16 bit: about 40 s, needs no job. `--seconds`: length of each of the six measurements (5) |
 | `bolt --version` | version of the job format |
 
 Exit codes: 0 finished, paused or stopped (`status` tells which), 1 error, 2 wrong command, 3 invalid or unsupported job.

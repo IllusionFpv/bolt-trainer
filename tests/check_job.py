@@ -3,7 +3,7 @@
   python check_job.py PATH/bolt.exe [TEMPLATE.json ...]
   python check_job.py PATH/bolt.exe --new         bolt new: folders of WAVs, ParaNAM datasets and projects
   python check_job.py PATH/bolt.exe --train       a tiny training on the GPU (a few seconds): finish, resume, changed
-                                                  validations, changed network, error
+                                                  validations, changed network, error; bolt bench
 TEMPLATE.json = {"model": model.json, "template": fast-cpu-template.json} from ParaNAM Trainer: the model written by Bolt for
 the same controls and the same network must be equal, apart from the weights.
 """
@@ -492,6 +492,14 @@ def training(exe) -> Tests:
         r, p = train("--epochs", 1)
         payload = json.loads((other / "model.pnam").read_text("utf-8")) if r.returncode == 0 else {}
         test("Full only, 16-bit", payload.get("architecture") == "HyperWaveNet" and p["esr_history"][0]["lite"] is None, r.stderr)
+        r = run(exe, "bench", "--seconds", 1, "--json", timeout=900)
+        bench = json.loads(r.stdout) if r.returncode == 0 else {}
+        cases = [(c["network"], c["bits"]) for c in bench.get("results", [])]
+        bits = (32, 16) if bench.get("half_precision") else (32,)
+        test("bench", cases == [(n, b) for n in ("full+lite", "full", "lite") for b in bits] and all(c["it_per_s"] > 0 for c in bench["results"]),
+             r.stderr or bench)
+        r = run(exe, "bench", "--seconds", "0")
+        test("bench, wrong option", r.returncode == 2 and "--seconds" in r.stderr, r.stderr)
         test("Linear Volume in the model", payload.get("extensions") == {"linear_volume": CURVE} and "extensions" not in again_model, payload.get("extensions"))
     return test
 
