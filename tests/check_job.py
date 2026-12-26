@@ -81,10 +81,13 @@ def run(exe, *args, timeout=120):
 
 
 def watch(exe, folder, view=0, until=b"it/s", size="", images="0") -> str:
-    """The start of what bolt watch draws (it runs until it is closed)."""
-    p = subprocess.Popen([exe, "watch", str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    """The start of what bolt watch draws (it runs until it is closed). The keys are shown only if the input is a terminal: on
+    Windows NUL is enough, elsewhere it takes a pseudo-terminal."""
+    ends = () if os.name == "nt" else os.openpty()
+    p = subprocess.Popen([exe, "watch", str(folder)], stdin=ends[1] if ends else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          env={**os.environ, "PNAM_SCREEN": "1", "PNAM_SIXEL": images, "PNAM_VIEW": str(view), "PNAM_SIZE": size})
-    timer = threading.Timer(20, p.kill)
+    late = []
+    timer = threading.Timer(20, lambda: (late.append(True), p.kill()))
     timer.start()
     text = b""
     while until not in text and (more := p.stdout.read1(4096)):
@@ -92,6 +95,10 @@ def watch(exe, folder, view=0, until=b"it/s", size="", images="0") -> str:
     timer.cancel()
     p.kill()
     p.wait()
+    for end in ends:
+        os.close(end)
+    if late and until not in text:
+        raise SystemExit(f"bolt watch never showed {until!r} (view {view}, window {size or 'default'}): {text[-300:]!r}")
     return text.decode("utf-8", "replace")
 
 
