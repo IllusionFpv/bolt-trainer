@@ -123,6 +123,8 @@ inline std::vector<std::vector<double>> StabilitySettings(const Json& specs)
     }
 
     std::vector<std::vector<double>> settings = { defaults };
+    if (specs.empty())    // a static model
+        return settings;
     std::set<std::vector<double>> seen;
     const size_t wanted = (size_t)std::min<double>(corners, (double)StabilityCorners);
     for (size_t n = 0; seen.size() < wanted; n++)

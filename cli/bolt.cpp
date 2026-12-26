@@ -243,7 +243,7 @@ public:
         std::vector<const Vector*> grads;
         std::vector<double> rates;
         const double audio = job.audioRate * std::pow(job.audioGamma,
-            job.isStatic ? (double)epoch : std::floor((double)updates / job.audioStepSize));
+            job.isStatic && !job.native ? (double)epoch : std::floor((double)updates / job.audioStepSize));
         const double hyper = job.hyperRate * std::pow(job.hyperGamma, std::floor((double)updates / job.hyperStepSize));
 
         for (size_t side = 0; side < 2; side++)
@@ -427,7 +427,7 @@ public:
         uint64_t done = 0, applied = 0, steps = 0;
         const auto [network, validation] = in.Header();
         if (network && job.signature && network != job.signature)
-            throw pnam::JobError({ "checkpoint of another network or of other controls (" + pnam::Utf8(path) + ")" });
+            throw pnam::JobError({ "checkpoint of another network, " + std::string(job.isStatic ? "or of another capture" : "or of other controls") + " (" + pnam::Utf8(path) + ")" });
         in.Value(done);
         in.Value(applied);
         in.Value(steps);
@@ -502,7 +502,7 @@ public:
     void Train(size_t epochs, const pnam::fs::path& jobDir)
     {
         const pnam::fs::path checkpoint = jobDir / (job.native ? "checkpoint.bin" : "pnam-resume.bin");
-        const pnam::fs::path pnamPath = job.native ? jobDir / "model.pnam" : jobDir / "member-0" / (job.isStatic ? "model.nam" : "model_parametric.pnam");
+        const pnam::fs::path pnamPath = job.native ? jobDir / (job.isStatic ? "model.nam" : "model.pnam") : jobDir / "member-0" / (job.isStatic ? "model.nam" : "model_parametric.pnam");
         const size_t primary = job.active[1] ? 1 : 0;    // the width that decides the "best" ESR and the export
         if (pnam::fs::exists(checkpoint))
         {

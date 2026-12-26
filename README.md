@@ -1,7 +1,7 @@
 # Bolt
 
-A C++ trainer for parametric NAMs (HyperA2) on the GPU, with Vulkan and without PyTorch. It takes a folder with a `job.json`
-and the WAVs, and writes a `.pnam`. Job format, outputs and commands: [docs/job.md](docs/job.md). GPL-3.0 license; credits in
+A C++ trainer for parametric NAMs (HyperA2) and static ones (A2) on the GPU, with Vulkan and without PyTorch. It takes a folder
+with a `job.json` and the WAVs, and writes a `.pnam` or a `.nam`. Job format, outputs and commands: [docs/job.md](docs/job.md). GPL-3.0 license; credits in
 [THIRD_PARTY.md](THIRD_PARTY.md).
 
 **A young project.** Trained so far on an AMD RX 7600 (Windows) and on one or two NVIDIA T4 (Linux, Kaggle); other cards with
@@ -40,11 +40,13 @@ bolt new my-pedal        # finds the knobs, sets some captures aside for validat
 bolt train my-pedal      # writes my-pedal/model.pnam
 ```
 
+**A single capture**, next to `input.wav`, makes a static model instead: no knobs, an ordinary `model.nam`. Same commands.
+
 If you captured with ParaNAM Trainer, point `bolt new` at the project folder instead: nothing to rename, and delays are already
 measured, and a Linear Volume keeps its measured curve. Tried on a real project: a fuzz recorded with its Tone, Sustain and Volume.
 Details: [docs/job.md](docs/job.md).
 
-What it does: HyperA2 (Lite, Full or both), mse and dual_file_esr losses, MRSTFT, Adam, 16-bit, choice of the best model by
+What it does: HyperA2 and static A2 (Lite, Full or both), mse and dual_file_esr losses, MRSTFT, Adam, 16-bit, choice of the best model by
 validation, pause and resume. Anything else is rejected. `train_esr` is missing from the metadata.
 
 ![Bolt training a parametric model: ESR curves of Full and Lite, speed and progress](docs/images/progress.gif)

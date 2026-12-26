@@ -118,6 +118,7 @@ inline int InspectHypernetwork(const HypernetworkOptions& options)
 {
     const Json payload = ReadPnam(options.model);
     const std::string size = PlayedSize(payload);
+    Require(!IsStaticModel(payload), "a static model has no hypernetwork");
     const EvalNetwork network = LoadNetwork(payload, size);
     const Json specs = ModelControls(payload);
     Json hypernet = payload.at("config");
@@ -330,11 +331,8 @@ inline int MeasureLoudness(const LoudnessOptions& options)
         const Json specs = ModelControls(payload);
         const Vector stimulus = ReadWav(options.stimulus, ModelRate(payload));
         const std::string played = PlayedSize(payload);
-        std::vector<std::string> sizes;
-        if (payload.at("config").contains("submodels"))
-            for (const Json& sub : payload.at("config").at("submodels"))
-                sizes.push_back(sub.at("name"));
-        else
+        std::vector<std::string> sizes = Sizes(payload);
+        if (sizes.empty())
             sizes = { played };
 
         std::map<std::string, Level> levels;
@@ -370,8 +368,11 @@ inline int MeasureLoudness(const LoudnessOptions& options)
             };
         write(document["metadata"], levels[played]);
         if (document["config"].contains("submodels"))
-            for (OrderedJson& sub : document["config"]["submodels"])
-                write(sub["metadata"], levels[sub.at("name").get<std::string>()]);
+            for (size_t i = 0; i < sizes.size(); i++)
+            {
+                OrderedJson& sub = document["config"]["submodels"][i];
+                write((sub.contains("model") ? sub["model"] : sub)["metadata"], levels[sizes[i]]);
+            }
         fs::create_directories(options.out);
         WriteAtomic(target, document.dump());
     }

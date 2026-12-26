@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// bolt eval: how close a finished .pnam is to each capture. Runs on the CPU, so it also works while the card is training.
+// bolt eval: how close a finished .pnam or .nam is to each capture. Runs on the CPU, so it also works while the card is training.
 // The CSV has the columns of the evaluation script it replaces in virtualforge (one row per capture).
 #pragma once
 
@@ -48,12 +48,21 @@ inline Json ReadPnam(const fs::path& path)
 {
     std::ifstream in(path, std::ios::binary);
     Require(in.good(), "cannot open " + Utf8(path));
-    Require(in.peek() == '{', Utf8(path) + " is not a .pnam");
+    Require(in.peek() == '{', Utf8(path) + " is not a .pnam or a .nam");
     return ReadJson(path);
+}
+
+// A static model: an ordinary .nam, or one with Lite and Full
+inline bool IsStaticModel(const Json& payload)
+{
+    const std::string architecture = payload.value("architecture", "");
+    return architecture == "WaveNet" || architecture == "SlimmableContainer";
 }
 
 inline Json ModelControls(const Json& payload)
 {
+    if (IsStaticModel(payload))
+        return Json::array();
     const Json& config = payload.at("config");
     return config.contains("params") ? config.at("params") : config.at("submodels").at(0).at("config").at("params");
 }
@@ -63,15 +72,31 @@ inline int ModelRate(const Json& payload)
     return payload.contains("sample_rate") && !payload.at("sample_rate").is_null() ? payload.at("sample_rate").get<int>() : 48000;
 }
 
+// The networks of a container, in the order of the file; those of a static one have no name, only their channels
+inline std::vector<std::string> Sizes(const Json& payload)
+{
+    std::vector<std::string> sizes;
+    if (payload.at("config").contains("submodels"))
+        for (const Json& sub : payload.at("config").at("submodels"))
+        {
+            if (!IsStaticModel(payload))
+            {
+                sizes.push_back(sub.at("name"));
+                continue;
+            }
+            const Json layers = sub.at("model").at("config").value("layers", Json::array());
+            const Json channels = layers.size() == 1 ? layers[0].value("channels", Json()) : Json();
+            Require(channels == 3 || channels == 8, "not an A2");
+            sizes.push_back(channels == 3 ? "lite" : "full");
+        }
+    return sizes;
+}
+
 // What is played is the Full; a model with a single network has no choice
 inline std::string PlayedSize(const Json& payload)
 {
-    if (payload.value("architecture", "") != "ParametricSlimmableContainer")
-        return "full";
-    for (const Json& sub : payload.at("config").at("submodels"))
-        if (sub.value("name", "") == "full")
-            return "full";
-    return payload.at("config").at("submodels").back().at("name");
+    const std::vector<std::string> sizes = Sizes(payload);
+    return sizes.empty() || std::find(sizes.begin(), sizes.end(), "full") != sizes.end() ? "full" : sizes.back();
 }
 
 // Default value of a control; for a switch, the index of its position
@@ -88,12 +113,22 @@ inline double InitialValue(const Json& spec)
     return spec.value("type", "continuous") == "switch" ? 0.0 : spec.at("min").get<double>();
 }
 
-// "full" or "lite" of a .pnam that holds both, or the only one there is
+// "full" or "lite" of a model that holds both, or the only one there is
 inline EvalNetwork LoadNetwork(const Json& payload, const std::string& size)
 {
     const std::string architecture = payload.value("architecture", "");
+    const bool isStatic = IsStaticModel(payload);
     Json sub;
-    if (architecture == "ParametricSlimmableContainer")
+    if (architecture == "SlimmableContainer")
+    {
+        const std::vector<std::string> sizes = Sizes(payload);
+        const auto found = std::find(sizes.begin(), sizes.end(), size);
+        Require(found != sizes.end(), "the model has no " + size + " network");
+        sub = payload.at("config").at("submodels").at(found - sizes.begin()).at("model");
+    }
+    else if (isStatic)
+        sub = payload;
+    else if (architecture == "ParametricSlimmableContainer")
     {
         for (const Json& candidate : payload.at("config").at("submodels"))
             if (candidate.value("name", "") == size)
@@ -102,15 +137,16 @@ inline EvalNetwork LoadNetwork(const Json& payload, const std::string& size)
     }
     else
     {
-        Require(architecture == "HyperWaveNet", "only parametric A2 models (.pnam), not \"" + architecture + "\"");
+        Require(architecture == "HyperWaveNet", "only A2 models (.pnam or .nam), not \"" + architecture + "\"");
         sub = { { "config", payload.at("config") }, { "weight_offset", 0 }, { "weight_count", payload.at("weights").size() } };
     }
 
     // The A2 that wave.h computes, and nothing else
     const Json& config = sub.at("config");
-    const Json& layers = config.at("layers");
+    const Json layers = config.value("layers", Json::array());
     Require(layers.size() == 1, "not an A2");
     const Json& layer = layers[0];
+    Require(layer.contains("kernel_sizes") && layer.contains("activation"), "not an A2");
     EvalNetwork network;
     network.channels = layer.at("channels");
     Require(layer.at("kernel_sizes") == Json(WaveKernels) && layer.at("dilations") == Json(WaveDilations), "not an A2: other layers");
@@ -128,6 +164,15 @@ inline EvalNetwork LoadNetwork(const Json& payload, const std::string& size)
     const int head = layer.contains("head") && layer.at("head").is_object() ? layer.at("head").value("kernel_size", 16) : 16;
     Require(head == 16, "not an A2: another head");
 
+    if (isStatic)
+    {
+        Vector weights = sub.at("weights").get<Vector>();
+        Require(weights.size() == WaveWeights(network.channels), "the number of weights does not match the network");
+        network.headScale = weights.back();
+        weights.pop_back();
+        network.branch.params = { std::move(weights) };
+        return network;
+    }
     sub["base_weight_count"] = WaveWeights(network.channels);
 
     // Shapes of the hypernetwork's tensors: weights and biases of each layer
@@ -205,7 +250,7 @@ inline std::vector<EvalRow> EvalRows(const fs::path& path, const fs::path& dataD
             if (own)
             {
                 row.file = item.at("file");
-                row.controls = item.at("controls");
+                row.controls = item.value("controls", OrderedJson::object());    // a static job has none
                 row.mute = item.value("mute", false);
                 const OrderedJson range = item.contains("range") ? item.at("range")
                     : data.contains(split + "_range") ? data.at(split + "_range") : OrderedJson::array({ nullptr, nullptr });
@@ -421,7 +466,7 @@ inline int Evaluate(const EvalOptions& options)
             const Capture capture = LoadCapture(row.row, specs, rate, {});
             Require(!capture.input.empty(), row.file + ": no samples in the range to evaluate");
             Branch branch = network.branch;    // Forward() writes in it
-            Require(capture.controls.size() == branch.widths.front(), row.file + ": other controls than the model's");
+            Require(branch.widths.empty() || capture.controls.size() == branch.widths.front(), row.file + ": other controls than the model's");
             const Vector output = EvalOutput(branch.Forward(capture.controls), network, capture.input);
             const float* target = capture.target.data();
 

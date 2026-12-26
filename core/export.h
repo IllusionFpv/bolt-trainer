@@ -242,8 +242,12 @@ inline std::string BuildNam(const Job& job, const Best (&best)[2], const std::st
                 target["loudness"] = level.loudness;
             target["gain"] = level.gain;
         };
+    const bool packed = job.active[0] && job.active[1];
+    const size_t main = job.active[1] ? 1 : 0;
     for (size_t side = 0; side < 2; side++)
     {
+        if (!job.active[side])
+            continue;
         Json& model = payload["config"]["submodels"][side]["model"];
         Vector weights = best[side].chunk;
         weights.back() = (float)(weights.back() / job.normalization);
@@ -257,13 +261,26 @@ inline std::string BuildNam(const Job& job, const Best (&best)[2], const std::st
         level(model["metadata"], best[side].level);
     }
     metadata["date"] = date;
-    level(metadata, best[1].level);
-    metadata["training"] = { { "backend", backend }, { "optimizer", "Adam" }, { "waveform_loss", "mse" },
-        { "mrstft_weight", job.mrstftWeight }, { "validation_reference", "full" },
-        { "validation_esr", best[1].esr }, { "validation_esr_full", best[1].esr }, { "validation_esr_lite", best[0].esr },
-        { "epoch", best[1].epoch }, { "epoch_full", best[1].epoch }, { "epoch_lite", best[0].epoch },
-        { "checkpoint_method", "validation" } };
-    return payload.dump();
+    level(metadata, best[main].level);
+    const std::string name = main ? "full" : "lite";
+    Json& training = metadata["training"] = { { "backend", backend }, { "optimizer", "Adam" }, { "waveform_loss", "mse" },
+        { "mrstft_weight", job.mrstftWeight }, { "validation_reference", name },
+        { "validation_esr", best[main].esr }, { "epoch", best[main].epoch }, { "checkpoint_method", "validation" } };
+    for (size_t side = 0; side < 2; side++)
+        if (job.active[side])
+        {
+            training[side ? "validation_esr_full" : "validation_esr_lite"] = best[side].esr;
+            training[side ? "epoch_full" : "epoch_lite"] = best[side].epoch;
+        }
+    if (job.native)
+        training["recipe"] = job.advanced;    // the "training" section of Bolt's job
+    if (packed)
+        return payload.dump();
+    // like ParaNAM Trainer's select_export: only the trained width stays, as an ordinary .nam
+    training["a2_flavor"] = name;
+    Json model = payload.at("config").at("submodels").at(main).at("model");
+    model["metadata"].update(metadata);
+    return model.dump();
 }
 
 // ---- checkpoint: written at the end of each epoch, binary, readable only by this program on the same job

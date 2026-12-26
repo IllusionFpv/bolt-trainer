@@ -394,6 +394,105 @@ def inspecting(exe, test, folder: Path, payload: dict) -> None:
     test("loudness: wrong command", run(exe, "loudness").returncode == 2)
 
 
+def make_static(folder: Path) -> dict:
+    """The same captures, one of them as a static job."""
+    job = make_job(folder)
+    del job["controls"]
+    job["model"] = {"type": "a2", "widths": ["lite", "full"], "head_scale": 0.02}
+    job["data"].update(train=[{"file": "a.wav"}], validation=[{"file": "a.wav", "range": [-0.5, None]}])
+    job["training"].pop("hypernetwork_rate")
+    job["training"].update(weight_decay=3.17e-7, clip=None, loss={"waveform": "mse", "spectral_weight": 0.0005})
+    return job
+
+
+BROKEN_STATIC = [
+    ("two captures", lambda j: j["data"]["train"].append({"file": "b.wav"}), ["data.train", "one capture"]),
+    ("controls", lambda j: j.update(controls=[]), ["unknown key", "controls"]),
+    ("settings of a capture", lambda j: j["data"]["train"][0].update(controls={}), ["train[0]", "controls"]),
+    ("hypernetwork", lambda j: j["model"].update(hypernetwork={"hidden": [8], "rank": 2}), ["hypernetwork"]),
+    ("rate of the hypernetwork", lambda j: j["training"].update(hypernetwork_rate={"start": 0.001}), ["hypernetwork_rate"]),
+    ("other loss", lambda j: j["training"]["loss"].update(waveform="dual_file_esr"), ["training.loss", "dual_file_esr"]),
+    ("weighed by level", lambda j: j["training"]["loss"].update(level_exponent=1), ["level_exponent"]),
+    ("Linear Volume", lambda j: j.update(linear_volume=CURVE), ["linear_volume"]),
+    ("silent validation", lambda j: j["data"]["validation"][0].update(file="zero.wav"), ["silent"]),
+    ("short window with the spectral loss", lambda j: j["training"].update(window=1024), ["window"]),
+    ("initial weights of another size", lambda j: j["training"].update(initial_weights="job.json"), ["14017"]),
+    ("unknown type", lambda j: j["model"].update(type="a3"), ["a3"]),
+]
+
+
+def static(exe, test, folder: Path) -> None:
+    """Static models (.nam): the job, the structure, and the commands that read a finished one."""
+    good, file = make_static(folder), folder / "job.json"
+
+    def model(job, *args):
+        file.write_text(json.dumps(job), "utf-8")
+        r = run(exe, "train", file, "--model", folder / "written.json", *args)
+        return json.loads((folder / "written.json").read_text("utf-8"))["model"] if r.returncode == 0 else {"error": r.stderr}
+
+    file.write_text(json.dumps(good), "utf-8")
+    r = run(exe, "check", folder)
+    test("static: good job", r.returncode == 0, r.stdout + r.stderr)
+    for name, change, words in BROKEN_STATIC:
+        job = copy.deepcopy(good)
+        change(job)
+        file.write_text(json.dumps(job), "utf-8")
+        r = run(exe, "check", folder, "--json")
+        test(f"static: {name}", r.returncode == 3 and all(w in " ".join(json.loads(r.stdout)["problems"]) for w in words), r.stdout + r.stderr)
+    file.write_text(json.dumps(good), "utf-8")
+    test("static: watch", "it/s" in watch(exe, folder))
+
+    first = model(good)
+    children = [s["model"] for s in first["config"]["submodels"]] if "config" in first else []
+    test("static: structure", first.get("architecture") == "SlimmableContainer" and [s["max_value"] for s in first["config"]["submodels"]] == [0.5, 1]
+         and [(m["architecture"], len(m["weights"]), m["config"]["head_scale"]) for m in children] == [("WaveNet", 1871, 0.02), ("WaveNet", 12146, 0.02)], first.get("error"))
+    test("static: same seed, same weights", model(good) == first)
+    test("static: spread of the weights", all(0.9 < math.sqrt(3 * 16 * c * sum(v * v for v in m["weights"][-16 * c - 2:-2]) / (16 * c)) < 1.1
+                                             for c, m in zip((3, 8), children)) or children == [])
+    values = array.array("f", [i / 14017 for i in range(14017)])
+    (folder / "weights.f32").write_bytes(values.tobytes())
+    given = model(dict(good, training=dict(good["training"], initial_weights="weights.f32")))
+    test("static: initial weights from a file", [v for s in given["config"]["submodels"] for v in s["model"]["weights"]] == list(values))
+
+    # A new .pnam still has corrections at zero: a .nam with its base weights must sound the same
+    other = folder / "parametric"
+    file, folder = other / "job.json", other
+    pnam = model(make_job(other))
+    nam = copy.deepcopy(first)
+    for i, (sub, own) in enumerate(zip(pnam["config"]["submodels"], nam["config"]["submodels"])):
+        own["model"]["weights"] = pnam["weights"][sub["weight_offset"]:sub["weight_offset"] + sub["base_weight_count"]]
+    (other / "m.pnam").write_text(json.dumps(pnam), "utf-8")
+    (other / "m.nam").write_text(json.dumps(nam), "utf-8")
+    (other / "lite.nam").write_text(json.dumps(nam["config"]["submodels"][0]["model"]), "utf-8")
+
+    def measured(name, *args):
+        r = run(exe, "eval", other / name, other, "--all", "--csv", other / "e.csv", *args)
+        return (other / "e.csv").read_text("utf-8") if r.returncode == 0 else r.stderr
+
+    for size in ("full", "lite"):
+        test(f"static: eval {size}", measured("m.nam", "--size", size) == measured("m.pnam", "--size", size))
+    test("static: eval of a single network", measured("lite.nam") == measured("m.pnam", "--size", "lite"))
+
+    def levels(name):
+        r = run(exe, "loudness", other / name, "--out", other / "out")
+        found = json.loads((other / "out" / name).read_text("utf-8")) if r.returncode == 0 else {"error": r.stderr}
+        places = [found["metadata"], *(s.get("model", s)["metadata"] for s in found["config"].get("submodels", []))] if "config" in found else [r.stderr]
+        return [(p["loudness"], p["gain"]) for p in places]
+
+    ours = levels("m.nam")
+    test("static: loudness", ours == levels("m.pnam") and len(ours) == 3 and ours[0] == ours[2], ours)
+    test("static: loudness of a single network", levels("lite.nam") == ours[1:2])
+    r = run(exe, "stability", other / "m.nam", "--json", other / "s.json")
+    test("static: stability", r.returncode == 0 and json.loads((other / "s.json").read_text("utf-8"))["tested"] == 1, r.stderr)
+    r = run(exe, "hypernetwork", other / "m.nam", other)
+    test("static: no hypernetwork", r.returncode == 1 and "static" in r.stderr, r.stderr)
+    (other / "lstm.nam").write_text(json.dumps({"architecture": "LSTM", "config": {}, "weights": []}), "utf-8")
+    (other / "old.nam").write_text(json.dumps({"architecture": "WaveNet", "config": {"layers": [{"channels": 16}, {"channels": 8}]}, "weights": []}), "utf-8")
+    for name in ("lstm.nam", "old.nam"):
+        r = run(exe, "eval", other / name, other)
+        test(f"static: {name} refused", r.returncode == 1 and "A2" in r.stderr, r.stderr)
+
+
 def reading(exe, templates) -> Tests:
     test = Tests()
     with tempfile.TemporaryDirectory() as tmp:
@@ -448,6 +547,7 @@ def reading(exe, templates) -> Tests:
         test("initial weights from a file", model(given)["model"]["weights"] == list(values))
 
         evaluating(exe, test, Path(tmp) / "eval")
+        static(exe, test, Path(tmp) / "static")
 
         for path in templates:
             source = json.loads(Path(path).read_text("utf-8"))
@@ -518,6 +618,20 @@ def making(exe) -> Tests:
             test("new: some set aside, not at the ends", len(held) == 2 and all(0 < v < 10 for v in held) and len(job["data"]["train"]) == 15
                  and not {q["file"] for q in job["data"]["train"]} & {q["file"] for q in job["data"]["validation"]}, held)
 
+        one = root / "one"
+        wav(one / "input.wav", 1)
+        wav(one / "My amp_gain-7.wav", 0.4)
+        r, job = new(one, "--epochs", "3", "--delay", "4")
+        if test("new: a single capture", bool(job) and "static" in r.stdout, r.stdout + r.stderr):
+            row = {"file": "My amp_gain-7.wav", "delay": 4}
+            test("new: static, job", job["model"] == {"type": "a2", "widths": ["lite", "full"], "head_scale": 0.01} and "controls" not in job
+                 and job["metadata"] == {"name": "My amp_gain-7"} and job["data"]["train_range"] == [None, -9]
+                 and job["data"]["validation_range"] == [-9, None] and job["data"]["train"] == job["data"]["validation"] == [row], job)
+            steps = (15 * RATE - 4 - RF) // 8192 // 16
+            test("new: static, recipe", job["training"]["network_rate"] == {"start": 0.004, "factor": 0.994, "every": steps}
+                 and job["training"]["loss"] == {"waveform": "mse", "spectral_weight": 0.0005} and job["training"]["epochs"] == 3, job["training"])
+            test("new: static, the check agrees", run(exe, "check", one).returncode == 0)
+
         def broken(name, words, files, *args):
             folder = root / name
             for file, seconds in files.items():
@@ -532,6 +646,11 @@ def making(exe) -> Tests:
         broken("nothing changes", ["ever changes"], {"input.wav": 24, "a_gain-1.wav": 24, "b_gain-1.wav": 24})
         broken("too short", ["too short"], {"input.wav": 20, "gain-1.wav": 20, "gain-2.wav": 20})
         broken("other length", ["different lengths"], {"input.wav": 24, "gain-1.wav": 24, "gain-2.wav": 23})
+        silent = root / "silent"
+        wav(silent / "input.wav", 1)
+        wav(silent / "amp.wav", 0)
+        r, _ = new(silent)
+        test("new: a silent capture alone", r.returncode == 3 and "silent" in r.stderr and not (silent / "job.json").exists(), r.stderr)
         for args in ((), ("--epochs",), ("--epochs", "0"), ("--delay", "x"), ("--what", "1"), ("--json",)):
             test(f"new: wrong command {args}", run(exe, "new", *([plain] if args else []), *args).returncode == 2)
 
@@ -597,7 +716,7 @@ def making(exe) -> Tests:
         if test("new: project with a Linear Volume", bool(job), r.stderr):
             test("new: project, volume", job["linear_volume"] == dict(CURVE, index=1) and [(c["name"], c["index"]) for c in job["controls"]] == [("Gain", 0), ("Bright", 2)],
                  job["controls"])
-        for name, change, words in (("other version", {"version": 2}, ["version 2"]), ("static", {"capture_type": "static"}, ["parametric"]),
+        for name, change, words in (("other version", {"version": 2}, ["version 2"]), ("static", {"capture_type": "static"}, ["parametric", "input.wav"]),
                                     ("Linear Volume", {"knobs": [*project["knobs"], volume]}, ["Volume", "without its curve"])):
             r, _ = opened(**change)
             test(f"new: project, {name}", r.returncode == 3 and all(w in r.stderr for w in words), r.stderr)
@@ -654,17 +773,45 @@ def training(exe) -> Tests:
         job["linear_volume"] = CURVE
         folder, file, progress = other, other / "job.json", other / "progress.json"
         r, p = train("--epochs", 1)
-        payload = json.loads((other / "model.pnam").read_text("utf-8")) if r.returncode == 0 else {}
-        test("Full only, 16-bit", payload.get("architecture") == "HyperWaveNet" and p["esr_history"][0]["lite"] is None, r.stderr)
+        single = json.loads((other / "model.pnam").read_text("utf-8")) if r.returncode == 0 else {}
+        test("Full only, 16-bit", single.get("architecture") == "HyperWaveNet" and p["esr_history"][0]["lite"] is None, r.stderr)
         r = run(exe, "bench", "--seconds", 1, "--json", timeout=900)
         bench = json.loads(r.stdout) if r.returncode == 0 else {}
         cases = [(c["network"], c["bits"]) for c in bench.get("results", [])]
         bits = (32, 16) if bench.get("half_precision") else (32,)
         test("bench", cases == [(n, b) for n in ("full+lite", "full", "lite") for b in bits] and all(c["it_per_s"] > 0 for c in bench["results"]),
              r.stderr or bench)
+
+        # static: Lite and Full, resume, another capture, one network alone
+        folder = Path(tmp) / "static"
+        job, file, progress, model = make_static(folder), folder / "job.json", folder / "progress.json", folder / "model.nam"
+        r, p = train()
+        payload = json.loads(model.read_text("utf-8")) if r.returncode == 0 else {}
+        test("static: training", p.get("completed_epoch") == 2 and payload.get("architecture") == "SlimmableContainer"
+             and payload["metadata"]["training"]["recipe"]["batch"] == 4 and all("loudness" in s["model"]["metadata"] for s in payload["config"]["submodels"]), r.stderr)
+        csv_file = folder / "e.csv"
+        run(exe, "eval", model, folder, "--csv", csv_file)
+        esr = float(next(csv.DictReader(io.StringIO(csv_file.read_text("utf-8"))))["esr"])
+        test("static: the level of the capture is back", 0 < esr < 1.5, esr)
+        job["training"]["epochs"] = 3
+        r, p = train()
+        test("static: resume", "Resumed from epoch 2" in r.stdout and p["completed_epoch"] == 3, r.stdout + r.stderr)
+        job["data"]["train"] = [{"file": "b.wav"}]
+        r, p = train()
+        test("static: another capture rejected", r.returncode == 3 and "another capture" in p.get("error", ""), r.stderr)
+        for size, count in (("full", 12146), ("lite", 1871)):
+            folder = Path(tmp) / f"static {size}"
+            job, file, progress = make_static(folder), folder / "job.json", folder / "progress.json"
+            job["model"]["widths"] = [size]
+            r, p = train("--epochs", 1)
+            payload = json.loads((folder / "model.nam").read_text("utf-8")) if r.returncode == 0 else {}
+            told = payload.get("metadata", {}).get("training", {})
+            test(f"static: {size} only", payload.get("architecture") == "WaveNet" and len(payload["weights"]) == count and told["a2_flavor"] == size
+                 and "loudness" in payload["metadata"] and [k for k in told if k.startswith("validation_esr_")] == [f"validation_esr_{size}"], r.stderr or told)
+
         r = run(exe, "bench", "--seconds", "0")
         test("bench, wrong option", r.returncode == 2 and "--seconds" in r.stderr, r.stderr)
-        test("Linear Volume in the model", payload.get("extensions") == {"linear_volume": CURVE} and "extensions" not in again_model, payload.get("extensions"))
+        test("Linear Volume in the model", single.get("extensions") == {"linear_volume": CURVE} and "extensions" not in again_model, single.get("extensions"))
     return test
 
 

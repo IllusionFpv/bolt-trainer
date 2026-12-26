@@ -1,7 +1,7 @@
 # Bolt's job: format, outputs, commands
 
 A folder with a `job.json` and the WAVs (or a path to the WAVs). Whoever prepares the job chooses the recipe and the control
-settings; Bolt trains and writes the `.pnam`. `bolt new` prepares one from a folder of captures.
+settings; Bolt trains and writes the `.pnam`, or the `.nam` of a [static model](#static-models-nam). `bolt new` prepares one from a folder of captures.
 
 ## Making a job: `bolt new FOLDER`
 
@@ -27,13 +27,15 @@ v1_drive-3_tone-2_mode-fat.wav
   the knobs; with fewer than eight, the validation is the last 9 seconds of every capture.
 - Training uses the input from second 10 to 9 seconds before the end, like NAM's own inputs.
 - The captures must be aligned with the input. If they are all late by the same amount, `--delay SAMPLES`.
+- **A single capture**, with any name, makes a static model: no knobs, a `.nam`. It is trained from the start of the input to 9
+  seconds before the end, and validated on those.
 
 Whatever the source, a capture that never goes above -90 dBFS is trained as `mute`, and is listed: a knob at zero is not always
 silent, so check that it is right. Silent validations are left out. Then the job goes through the same checks as `bolt check`, and
 nothing is written if it cannot be trained. An existing `job.json` is only replaced with `--force`.
 
 The recipe is ParaNAM Trainer's Default (hypernetwork 16, rank 4), Lite and Full, 32-bit, 100 epochs; `--full-only`, `--16bit`,
-`--epochs N` and `--name NAME` change it. For everything else, edit the job: it is a text file.
+`--epochs N` and `--name NAME` change it. For a single capture it is ParaNAM Trainer's static recipe. For everything else, edit the job: it is a text file.
 
 ## Rules
 
@@ -110,6 +112,40 @@ A real example (a TS808), shortened:
 | `loss.spectral_weight` | weight of the MRSTFT; 0 = off |
 | `half_precision` | 16-bit activations and layer gradients |
 
+### Static models (`.nam`)
+
+One capture, no knobs: `model.type` is `a2` instead of `hyper-a2`. What concerns controls and hypernetwork is not there (`controls`,
+`model.hypernetwork`, `hypernetwork_rate`, `linear_volume`, the `controls` and `mute` of a capture), and writing it is an error:
+
+```json
+{
+  "format": "bolt-job",
+  "version": 1,
+  "model": { "type": "a2", "widths": ["lite", "full"], "head_scale": 0.01 },
+  "metadata": { "name": "My amp" },
+  "data": {
+    "sample_rate": 48000, "folder": ".", "input": "input.wav", "train_range": [null, -9], "validation_range": [-9, null],
+    "train": [ { "file": "my-amp.wav" } ],
+    "validation": [ { "file": "my-amp.wav" } ]
+  },
+  "training": {
+    "epochs": 100, "seed": 938, "batch": 16, "window": 8192, "half_precision": false,
+    "network_rate": { "start": 0.004, "factor": 0.994, "every": 66 },
+    "weight_decay": 3.17e-07,
+    "loss": { "waveform": "mse", "spectral_weight": 0.0005 }
+  }
+}
+```
+
+- `train` holds exactly one capture; `validation` can hold more. The loss is `mse`.
+- `every`: ParaNAM Trainer lowers the rate once per epoch, so `bolt new` writes the steps of an epoch.
+- The capture is trained at -18 dBFS whatever its level, and the model plays at the level of the capture.
+- The output is `model.nam`: a `SlimmableContainer` with Lite and Full, or an ordinary `WaveNet` if only one is trained.
+- Resuming with another training capture is an error: it would be another model.
+- `initial_weights`: Lite then Full, each in the `.nam` order with its head scale last (14,017 values).
+
+`bolt eval`, `bolt stability` and `bolt loudness` read these `.nam` files too, also those of other trainers if they are an A2.
+
 ### Initial weights
 
 Bolt creates them from the `seed`, with ParaNAM Trainer's rules:
@@ -126,7 +162,7 @@ comparisons, `"initial_weights": "weights.f32"` (optional) takes them from a fil
 
 | File | What it contains |
 |---|---|
-| `model.pnam` | the best so far, complete with loudness and gain; rewritten when it improves |
+| `model.pnam` (`model.nam` if static) | the best so far, complete with loudness and gain; rewritten when it improves |
 | `checkpoint.bin` | at the end of each epoch; internal to Bolt, not part of the contract |
 | `progress.json` | the state, rewritten about twice a second (always whole: written next to it, then renamed) |
 | `command.json` | written by whoever is in control: `{"action": "pause"}` or `{"action": "stop"}` |

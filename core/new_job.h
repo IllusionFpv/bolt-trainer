@@ -2,7 +2,7 @@
 // bolt new: writes job.json for a folder of captures (docs/job.md, "Making a job"). Three sources, in this order:
 //   a ParaNAM Trainer project (capture_project.json for the controls, data.json for the captures)
 //   a ParaNAM capture dataset ("format": "paranam.capture-dataset", a public format)
-//   input.wav and captures named after their settings: drive-4.5_tone-7.wav
+//   input.wav and captures named after their settings: drive-4.5_tone-7.wav; with a single capture, a static model (.nam)
 // The job is checked like bolt check does; if it cannot be trained nothing is written.
 #pragma once
 
@@ -208,16 +208,33 @@ private:
                     capture.validation = ValidationMark(part);
                 at = end + 1;
             }
-            if (capture.settings.empty())
-                check.Say(Utf8(file.filename()), "no settings in the name (expected something like drive-4.5_tone-7.wav)");
             captures.push_back(std::move(capture));
         }
+        isStatic = captures.size() == 1;    // nothing to turn
+        for (const Named& capture : captures)
+            if (!isStatic && capture.settings.empty())
+                check.Say(Utf8(capture.file.filename()), "no settings in the name (expected something like drive-4.5_tone-7.wav)");
         if (input.empty())
             check.Say("input.wav", "missing: the signal that was played through the device");
         if (captures.empty())
             check.Say(Utf8(folder), "no captures (expected something like drive-4.5_tone-7.wav)");
         if (!check.problems.empty())
             return;
+
+        if (isStatic)
+        {
+            Row row;
+            row.file = Utf8(captures.front().file.filename());
+            row.input = Utf8(input.filename());
+            row.controls = Json::object();
+            row.delay = options.delay;
+            row.stop = TrainStop;    // like ParaNAM Trainer: from the start of the input
+            train = { row };
+            row.start = TrainStop, row.stop = Json();
+            validation = { row };
+            metadata["name"] = Utf8(captures.front().file.stem());
+            return;
+        }
 
         const std::vector<std::string> names = Names(captures.front());
         for (const Named& capture : captures)
@@ -401,7 +418,7 @@ private:
         Fail(project.is_object() && project.contains("knobs"), "capture_project.json: not a ParaNAM Trainer project");
         Fail(project.value("version", Json()) == 1, "capture_project.json: version " + project.value("version", Json()).dump() + ", Bolt reads version 1");
         Fail(Get(project, "capture_type", "parametric") == "parametric", "only parametric projects: this one is "
-            + Get(project, "capture_type").dump());
+            + Get(project, "capture_type").dump() + ". For a static model, put input.wav and its capture in a folder of their own");
         const Json data = Parse(folder / "data.json");
         Fail(data.is_object() && data.contains("train") && data.contains("validation"),
             "data.json: missing or not readable (ParaNAM Trainer writes it next to the project when a capture is recorded)");
@@ -575,7 +592,9 @@ private:
         OrderedJson list = OrderedJson::array();
         for (const Row& row : rows)
         {
-            OrderedJson item = { { "file", row.file }, { "controls", OrderedJson::object() } };
+            OrderedJson item = { { "file", row.file } };
+            if (!isStatic)
+                item["controls"] = OrderedJson::object();
             for (const OrderedJson& control : controls)    // in their order
                 if (const std::string name = control.at("name"); row.controls.contains(name))
                     item["controls"][name] = row.controls.at(name);
@@ -649,6 +668,15 @@ private:
             { "weight_decay", 4e-5 }, { "clip", 1.0 },
             { "loss", { { "waveform", "dual_file_esr" }, { "pre_emphasis", 0.0 }, { "raw_weight", 1.0 }, { "floor_db", 80 }, { "scale", 1.0 },
                 { "spectral_weight", 0.0005 } } } };
+        if (isStatic)
+        {
+            // ParaNAM Trainer's recipe for static models: its learning rate falls once per epoch
+            job["model"] = { { "type", "a2" }, { "widths", widths }, { "head_scale", 0.01 } };
+            job.erase("controls");
+            job["training"] = { { "epochs", options.epochs }, { "seed", 938 }, { "batch", Batch }, { "window", Window },
+                { "half_precision", options.half }, { "network_rate", { { "start", 0.004 }, { "factor", 0.994 }, { "every", steps } } },
+                { "weight_decay", 3.17e-7 }, { "loss", { { "waveform", "mse" }, { "spectral_weight", 0.0005 } } } };
+        }
 
         const fs::path draft = folder / "job.json.new";
         try
@@ -683,6 +711,8 @@ private:
         }
         if (linearVolume.is_object())
             notes.push_back(linearVolume.at("name").get<std::string>() + ": linear volume, copied from the project (not trained)");
+        if (isStatic)
+            notes.push_back("a single capture: static model (.nam), no knobs. Its last 9 seconds are the validation");
         notes.push_back(Count(train.size(), "training capture") + ", " + Count(validation.size(), "validation") + ", "
             + Count(steps, "step") + " per epoch, " + Count(options.epochs, "epoch"));
         result.notes.insert(result.notes.begin(), notes.begin(), notes.end());
@@ -698,6 +728,7 @@ private:
     Json linearVolume;    // the curve measured by ParaNAM Trainer, if the project has one
     Json metadata = Json::object();
     std::vector<Row> train, validation;
+    bool isStatic = false;    // a single capture
     NewResult result;
 };
 }

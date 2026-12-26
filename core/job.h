@@ -402,6 +402,32 @@ inline void WeighCaptures(Job& job)
         DualFileEsr(job);
 }
 
+// Static: the capture brought to -18 dBFS, so that the learning rate suits any level. BuildNam() puts the level back
+inline void NormalizeStatic(Job& job)
+{
+    Require(job.train.size() == 1 && job.waveform == "mse", "static: a single capture, mse loss");
+    double total = 0;
+    for (float value : job.train[0].target)
+        total += (double)value * value;
+    Require(total > 0, "silent static capture");
+    job.normalization = std::pow(10.0, -18.0 / 20.0) / std::sqrt(total / (double)job.train[0].target.size());
+    for (std::vector<Capture>* split : { &job.train, &job.validation })
+        for (Capture& capture : *split)
+            for (float& value : capture.target)
+                value *= (float)job.normalization;
+}
+
+// A static network: weights in the .nam order, the head scale last
+inline void LoadStaticBranch(Job& job, size_t side, const Json& weights)
+{
+    Vector flat;
+    for (const Json& value : weights)
+        flat.push_back((float)value.get<double>());
+    job.headScale[side] = flat.back();
+    flat.pop_back();
+    job.branches[side].params = { std::move(flat) };
+}
+
 // How much of the captures to load: nothing (only their number, the WAVs may even be gone), a check of the files, all of it
 enum class Samples { None, Check, All };
 
@@ -434,7 +460,6 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     Require(options.value("checkpoint_method", "validation") == "validation", "checkpoint_method (only validation)");
     const std::string flavor = options.value("a2_flavor", "packed");    // widths to train
     Require(flavor == "packed" || flavor == "full" || flavor == "lite", "a2_flavor " + flavor);
-    Require(flavor == "packed" || !job.isStatic, "a2_flavor full or lite: only in parametric models");
     job.active[0] = flavor != "full";    // Lite
     job.active[1] = flavor != "lite";    // Full
 
@@ -449,19 +474,13 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
             job.branches[i] = LoadBranch(payload, i, tmpl.at("shapes"), job.headScale[i]);
             continue;
         }
-        const Json& weights = payload.at("config").at("submodels").at(i).at("model").at("weights");
-        Vector flat;
-        for (const Json& value : weights)
-            flat.push_back((float)value.get<double>());
-        job.headScale[i] = flat.back();
-        flat.pop_back();
+        LoadStaticBranch(job, i, payload.at("config").at("submodels").at(i).at("model").at("weights"));
         if (tmpl.contains("inactive_adam_spans"))
             for (const Json& span : tmpl.at("inactive_adam_spans").at(i))
             {
                 job.inactive[i].push_back({ span.at(0).get<size_t>(), span.at(1).get<size_t>() });
-                Require(job.inactive[i].back().second <= flat.size(), "inactive_adam_spans");
+                Require(job.inactive[i].back().second <= job.branches[i].params[0].size(), "inactive_adam_spans");
             }
-        job.branches[i].params = { std::move(flat) };
     }
 
     job.batch = preferences.at("batch_size");
@@ -547,16 +566,7 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
         return job;
     if (job.isStatic)
     {
-        Require(job.train.size() == 1 && job.waveform == "mse", "static: a single capture, mse loss");
-        double total = 0;
-        for (float value : job.train[0].target)
-            total += (double)value * value;
-        Require(total > 0, "silent static capture");
-        job.normalization = std::pow(10.0, -18.0 / 20.0) / std::sqrt(total / (double)job.train[0].target.size());
-        for (std::vector<Capture>* split : { &job.train, &job.validation })
-            for (Capture& capture : *split)
-                for (float& value : capture.target)
-                    value *= (float)job.normalization;
+        NormalizeStatic(job);
         job.metadata = payload.value("metadata", Json::object());
     }
     WeighCaptures(job);

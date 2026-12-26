@@ -239,6 +239,23 @@ inline Json ExportControls(const Json& controls)
     return params;
 }
 
+// The only layer array of an A2, as it is written in the .nam and in the .pnam
+inline Json LayerConfig(size_t channels)
+{
+    const Json off = { { "active", false }, { "shift", true }, { "groups", 1 } };
+    Json layer = { { "input_size", 1 }, { "condition_size", 1 },
+        { "head", { { "out_channels", 1 }, { "kernel_size", A2Head }, { "bias", true } } }, { "channels", channels }, { "bottleneck", channels },
+        { "kernel_sizes", A2Sizes }, { "dilations", A2Steps },
+        { "activation", std::vector<Json>(23, { { "type", "LeakyReLU" }, { "negative_slope", 0.01 } }) },
+        { "head1x1", { { "active", false }, { "out_channels", 1 }, { "groups", 1 } } }, { "layer1x1", { { "active", true }, { "groups", 1 } } },
+        { "groups_input", 1 }, { "groups_input_mixin", 1 }, { "gating_mode", std::vector<std::string>(23, "none") },
+        { "secondary_activation", std::vector<Json>(23) }, { "slimmable", nullptr } };
+    for (const char* film : { "conv_pre_film", "conv_post_film", "input_mixin_pre_film", "input_mixin_post_film", "activation_pre_film",
+             "activation_post_film", "layer1x1_post_film", "head1x1_post_film" })
+        layer[film] = off;
+    return layer;
+}
+
 // Structure and initial weights. ParaNAM's rules: base and hidden layers uniform in +-1/sqrt(inputs) (like PyTorch), last
 // hypernetwork layer at zero, normal anchor (0.01) on half of the low-rank components, so the product starts from zero
 // but the gradient reaches both factors.
@@ -312,17 +329,7 @@ inline Model BuildModel(const Json& controls, const Json& metadata, const Hypern
             weights.push_back(value);
         shapes.push_back(std::move(tensors));
 
-        const Json off = { { "active", false }, { "shift", true }, { "groups", 1 } };
-        Json layer = { { "input_size", 1 }, { "condition_size", 1 },
-            { "head", { { "out_channels", 1 }, { "kernel_size", A2Head }, { "bias", true } } }, { "channels", channels }, { "bottleneck", channels },
-            { "kernel_sizes", A2Sizes }, { "dilations", A2Steps },
-            { "activation", std::vector<Json>(23, { { "type", "LeakyReLU" }, { "negative_slope", 0.01 } }) },
-            { "head1x1", { { "active", false }, { "out_channels", 1 }, { "groups", 1 } } }, { "layer1x1", { { "active", true }, { "groups", 1 } } },
-            { "groups_input", 1 }, { "groups_input_mixin", 1 }, { "gating_mode", std::vector<std::string>(23, "none") },
-            { "secondary_activation", std::vector<Json>(23) }, { "slimmable", nullptr } };
-        for (const char* film : { "conv_pre_film", "conv_post_film", "input_mixin_pre_film", "input_mixin_post_film", "activation_pre_film",
-                 "activation_post_film", "layer1x1_post_film", "head1x1_post_film" })
-            layer[film] = off;
+        Json layer = LayerConfig(channels);
         Json full = config;
         full["delta_map"] = std::move(map);
         submodels.push_back({ { "name", side ? "full" : "lite" }, { "max_value", side ? 1.0 : 0.5 }, { "architecture", "HyperWaveNet" },
@@ -337,6 +344,30 @@ inline Model BuildModel(const Json& controls, const Json& metadata, const Hypern
         { "architecture", "ParametricSlimmableContainer" }, { "weights", std::move(weights) },
         { "config", { { "size", "full" }, { "head_scale", headScale }, { "hypernet", std::move(config) }, { "submodels", std::move(submodels) },
             { "params", params } } } };
+    return model;
+}
+
+// The same for a static model: no controls, so no hypernetwork, and each network with its own weights
+inline Model BuildStaticModel(const Json& metadata, double headScale, int sampleRate, uint32_t seed)
+{
+    Random random(seed);
+    Json submodels = Json::array();
+    for (size_t side = 0; side < 2; side++)
+    {
+        Json weights = Json::array();
+        for (const Tensor& tensor : A2Tensors(A2Channels[side]))
+            for (size_t i = 0; i < tensor.out * tensor.rest; i++)
+                weights.push_back(random.Uniform(1 / std::sqrt((double)tensor.fanIn)));
+        weights.push_back((float)headScale);
+        submodels.push_back({ { "max_value", side ? 1.0 : 0.5 },
+            { "model", { { "version", "0.7.0" }, { "architecture", "WaveNet" }, { "metadata", metadata }, { "sample_rate", sampleRate },
+                { "config", { { "layers", Json::array({ LayerConfig(A2Channels[side]) }) }, { "head", nullptr }, { "head_scale", headScale } } },
+                { "weights", std::move(weights) } } } });
+    }
+    Model model;
+    model.shapes = Json::array();
+    model.payload = { { "version", "0.7.0" }, { "sample_rate", sampleRate }, { "metadata", metadata }, { "weights", Json::array() },
+        { "architecture", "SlimmableContainer" }, { "config", { { "submodels", std::move(submodels) } } } };
     return model;
 }
 
@@ -404,13 +435,24 @@ private:
             return;
         }
         job.native = true;
-        if (!check.Keys(root, "job", { "format", "version", "model", "controls", "data", "training" }, { "metadata", "linear_volume" }))
+        const Json type = root.contains("model") && root.at("model").is_object() ? root.at("model").value("type", Json()) : Json();
+        if (type.is_string())
+        {
+            check.Text(root.at("model"), "type", "model", "", { "hyper-a2", "a2" });
+            if (!check.problems.empty())
+                return;
+        }
+        job.isStatic = type == "a2";    // no controls: a .nam
+        if (!(job.isStatic ? check.Keys(root, "job", { "format", "version", "model", "data", "training" }, { "metadata" })
+                : check.Keys(root, "job", { "format", "version", "model", "controls", "data", "training" }, { "metadata", "linear_volume" })))
             return;
+        const Json controls = job.isStatic ? Json::array() : root.at("controls");
 
         ReadTraining(root.at("training"));
-        ReadControls(root.at("controls"));
+        if (!job.isStatic)
+            ReadControls(controls);
         if (root.contains("linear_volume"))
-            ReadLinearVolume(root.at("linear_volume"), root.at("controls"));
+            ReadLinearVolume(root.at("linear_volume"), controls);
         ReadModel(root.at("model"));
         job.metadata = root.value("metadata", Json::object());
         if (!job.metadata.is_object())
@@ -428,16 +470,24 @@ private:
             return;
         }
         const bool read = samples == Samples::All;
-        ReadData(root.at("data"), root.at("controls"), read && sound, sound);
-        if (read && check.problems.empty())
-            WeighCaptures(job);
+        ReadData(root.at("data"), controls, read && sound, sound);
+        if (!read || !check.problems.empty())
+            return;
+        if (job.isStatic)
+        {
+            NormalizeStatic(job);
+            // The head scale in the checkpoint goes with the level of this capture: with another one it is another model
+            job.signature = Fingerprint({ job.signature, job.normalization });
+        }
+        WeighCaptures(job);
     }
 
     void ReadModel(const Json& model)
     {
-        if (!check.Keys(model, "model", { "type", "widths", "hypernetwork" }, { "head_scale" }))
+        if (!(job.isStatic ? check.Keys(model, "model", { "type", "widths" }, { "head_scale" })
+                : check.Keys(model, "model", { "type", "widths", "hypernetwork" }, { "head_scale" })))
             return;
-        check.Text(model, "type", "model", "hyper-a2", { "hyper-a2" });
+        check.Text(model, "type", "model", "hyper-a2", { "hyper-a2", "a2" });
         headScale = check.Number(model, "head_scale", "model", 0.01, 1e-6, 1000);
 
         std::set<std::string> widths;
@@ -449,6 +499,8 @@ private:
         if (widths.empty() || widths.size() != (size_t)job.active[0] + job.active[1])
             check.Say("model.widths", "must be a list with \"lite\", \"full\" or both");
 
+        if (job.isStatic)
+            return;
         const Json& h = model.at("hypernetwork");
         if (!check.Keys(h, "model.hypernetwork", { "hidden", "rank" }, { "activation", "dilated_convolutions" }))
             return;
@@ -581,8 +633,10 @@ private:
 
     void ReadTraining(const Json& t)
     {
-        if (!check.Keys(t, "training", { "epochs", "batch", "window", "network_rate", "hypernetwork_rate", "loss" },
-                { "seed", "half_precision", "weight_decay", "clip", "initial_weights" }))
+        if (!(job.isStatic ? check.Keys(t, "training", { "epochs", "batch", "window", "network_rate", "loss" },
+                    { "seed", "half_precision", "weight_decay", "clip", "initial_weights" })
+                : check.Keys(t, "training", { "epochs", "batch", "window", "network_rate", "hypernetwork_rate", "loss" },
+                    { "seed", "half_precision", "weight_decay", "clip", "initial_weights" })))
             return;
         job.epochs = check.Whole(t, "epochs", "training", 1, 1, 1000000);
         job.batch = check.Whole(t, "batch", "training", 16, 1, 1024);
@@ -605,10 +659,22 @@ private:
                 every = check.Number(t.at(key), "every", where, 1, 1e-6, 1e12);
             };
         rate("network_rate", job.audioRate, job.audioGamma, job.audioStepSize);
-        rate("hypernetwork_rate", job.hyperRate, job.hyperGamma, job.hyperStepSize);
+        if (!job.isStatic)
+            rate("hypernetwork_rate", job.hyperRate, job.hyperGamma, job.hyperStepSize);
 
         const Json& loss = t.at("loss");
         const std::string where = "training.loss";
+        if (job.isStatic)
+        {
+            // One capture, brought to -18 dBFS: there are no levels to balance
+            if (!check.Keys(loss, where, { "waveform", "spectral_weight" }, {}))
+                return;
+            check.Text(loss, "waveform", where, "mse", { "mse" });
+            job.waveform = "mse";
+            ReadSpectral(loss, where);
+            job.advanced = t;
+            return;
+        }
         const std::string waveform = loss.is_object() ? check.Text(loss, "waveform", where, "", { "mse", "dual_file_esr" }) : "";
         if (waveform.empty() && loss.is_object() && loss.contains("waveform"))
             return;
@@ -618,9 +684,7 @@ private:
                    : check.Keys(loss, where, { "waveform", "spectral_weight" }, { "level_exponent", "mute_reference_level" })))
             return;
         job.waveform = waveform;
-        job.mrstftWeight = check.Number(loss, "spectral_weight", where, 0, 0, 1e6);
-        if (job.mrstftWeight > 0 && job.frames <= 1024)
-            check.Say("training.window", "the spectral loss needs more than 1024 samples");
+        ReadSpectral(loss, where);
         job.preEmphasis = check.Number(loss, "pre_emphasis", where, job.preEmphasis, 0, 1);
         job.rawWeight = check.Number(loss, "raw_weight", where, 1, 0, 1e6);
         job.floorDb = check.Number(loss, "floor_db", where, 30, 0, 300);
@@ -630,29 +694,75 @@ private:
         job.advanced = t;
     }
 
+    void ReadSpectral(const Json& loss, const std::string& where)
+    {
+        job.mrstftWeight = check.Number(loss, "spectral_weight", where, 0, 0, 1e6);
+        if (job.mrstftWeight > 0 && job.frames <= 1024)
+            check.Say("training.window", "the spectral loss needs more than 1024 samples");
+    }
+
+    // The initial weights of the job, if it gives them
+    bool GivenWeights(size_t count, Vector& values)
+    {
+        if (initialWeights.empty())
+            return false;
+        const fs::path path = JobDir(file) / fs::u8path(initialWeights);
+        std::ifstream in(path, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (bytes.size() != count * sizeof(float))
+        {
+            check.Say("training.initial_weights", path.string() + ": needs " + std::to_string(count) + " float32");
+            return false;
+        }
+        values.resize(count);
+        std::memcpy(values.data(), bytes.data(), bytes.size());
+        return true;
+    }
+
+    void AssembleStatic()
+    {
+        Model model = BuildStaticModel(job.metadata, headScale, job.sampleRate, job.seed);
+        Json& submodels = model.payload["config"]["submodels"];
+        size_t total = 0, at = 0;
+        for (const Json& sub : submodels)
+            total += sub.at("model").at("weights").size();
+        if (Vector given; GivenWeights(total, given))    // Lite, then Full, each with its head scale
+            for (Json& sub : submodels)
+            {
+                Json& weights = sub["model"]["weights"];
+                const size_t count = weights.size();
+                weights = Vector(given.begin() + at, given.begin() + at + count);
+                at += count;
+            }
+        for (size_t side = 0; side < 2; side++)
+            LoadStaticBranch(job, side, submodels.at(side).at("model").at("weights"));
+        // The last 1x1 convolution feeds no other layer: its weights do not affect the output
+        for (size_t side = 0; side < 2; side++)
+        {
+            const size_t c = A2Channels[side], end = job.branches[side].params[0].size() - c * A2Head - 1;
+            job.inactive[side] = { { end - c * c - c, end } };
+        }
+        job.shapes = std::move(model.shapes);
+        job.payload = std::move(model.payload);
+        job.signature = Fingerprint({ { "type", "a2" }, { "head_scale", headScale }, { "widths", { job.active[0], job.active[1] } },
+            { "sample_rate", job.sampleRate } });
+    }
+
     // Model, weights and fingerprints, once the entries are checked
     void Assemble(const Json& root)
     {
         const Json& data = root.at("data");
         job.sampleRate = data.is_object() && data.contains("sample_rate")
             ? (int)check.Whole(data, "sample_rate", "data", 48000, 8000, 384000) : 48000;
+        if (job.isStatic)
+        {
+            AssembleStatic();
+            return;
+        }
         Model model = BuildModel(root.at("controls"), job.metadata, hyper, headScale, job.sampleRate, job.seed);
 
-        if (!initialWeights.empty())
-        {
-            const fs::path path = JobDir(file) / fs::u8path(initialWeights);
-            std::ifstream in(path, std::ios::binary);
-            const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            Json& weights = model.payload["weights"];
-            if (bytes.size() != weights.size() * sizeof(float))
-                check.Say("training.initial_weights", path.string() + ": needs " + std::to_string(weights.size()) + " float32");
-            else
-            {
-                Vector values(weights.size());
-                std::memcpy(values.data(), bytes.data(), bytes.size());
-                weights = values;
-            }
-        }
+        if (Vector given; GivenWeights(model.payload.at("weights").size(), given))
+            model.payload["weights"] = given;
         for (size_t side = 0; side < 2; side++)
             job.branches[side] = LoadBranch(model.payload, side, model.shapes, job.headScale[side]);
         job.shapes = std::move(model.shapes);
@@ -696,11 +806,21 @@ private:
                 check.Say("data." + split, "must be a list with at least one capture");
                 continue;
             }
+            if (training && job.isStatic && rows.size() > 1)
+            {
+                check.Say("data.train", "a static model (\"a2\") is made from one capture, here there are " + std::to_string(rows.size()));
+                continue;
+            }
             for (size_t i = 0; i < rows.size(); i++)
             {
                 const Json& item = rows[i];
                 const std::string where = "data." + split + "[" + std::to_string(i) + "]";
-                if (!(training ? check.Keys(item, where, { "file", "controls" }, { "input", "range", "delay", "input_gain_db", "output_scale", "mute" })
+                if (job.isStatic)
+                {
+                    if (!check.Keys(item, where, { "file" }, { "input", "range", "delay", "input_gain_db", "output_scale" }))
+                        continue;
+                }
+                else if (!(training ? check.Keys(item, where, { "file", "controls" }, { "input", "range", "delay", "input_gain_db", "output_scale", "mute" })
                                : check.Keys(item, where, { "file", "controls" }, { "input", "range", "delay", "input_gain_db", "output_scale" })))
                     continue;
                 const size_t before = check.problems.size();
@@ -708,14 +828,14 @@ private:
                 const std::string y = check.Text(item, "file", where, ""), x = check.Text(item, "input", where, input);
                 row["x_path"] = Utf8Path(folder / fs::u8path(x));
                 row["y_path"] = Utf8Path(folder / fs::u8path(y));
-                row["params"] = item.at("controls");
+                row["params"] = job.isStatic ? Json::object() : item.at("controls");
                 row["input_gain"] = check.Number(item, "input_gain_db", where, 0, -200, 200);
                 row["y_scale"] = check.Number(item, "output_scale", where, 1, -1e6, 1e6);
                 row["delay"] = check.Number(item, "delay", where, 0, -1e6, 1e6);
                 if (row["delay"].get<double>() != std::floor(row["delay"].get<double>()))
                     check.Say(where + ".delay", "must be a whole number of samples");
                 const bool mute = check.Flag(item, "mute", where, false);
-                if (sound)
+                if (sound && !job.isStatic)
                     Settings(item.at("controls"), controls, where);
                 if (!sound || check.problems.size() != before)
                     continue;
@@ -781,7 +901,7 @@ private:
         if (training && !read)
             return 0;
 
-        Capture capture = LoadCapture(row, job.payload.at("config").at("params"), job.sampleRate, {});
+        Capture capture = LoadCapture(row, job.payload.at("config").value("params", Json::array()), job.sampleRate, {});
         capture.synthetic = mute;
         if (training)
         {
