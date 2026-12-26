@@ -73,10 +73,10 @@ def run(exe, *args, timeout=120):
     return subprocess.run([exe, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
-def watch(exe, folder, view=0, until=b"it/s") -> str:
+def watch(exe, folder, view=0, until=b"it/s", size="", images="0") -> str:
     """The start of what bolt watch draws (it runs until it is closed)."""
     p = subprocess.Popen([exe, "watch", str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         env={**os.environ, "PNAM_SCREEN": "1", "PNAM_SIXEL": "0", "PNAM_VIEW": str(view)})
+                         env={**os.environ, "PNAM_SCREEN": "1", "PNAM_SIXEL": images, "PNAM_VIEW": str(view), "PNAM_SIZE": size})
     timer = threading.Timer(20, p.kill)
     timer.start()
     text = b""
@@ -534,6 +534,16 @@ def reading(exe, templates) -> Tests:
         file.write_text(json.dumps(dict(good, data=dict(good["data"], folder="gone"))), "utf-8")
         shown = watch(exe, folder)
         test("watch without the WAVs", "opening the job" in shown and "it/s" in shown, shown[-300:])
+        # the screen follows the window: boxes at the top if there is space, never wider than the window (74 columns at least)
+        for size, boxes in (("120x40", True), ("76x33", True), ("80x24", False), ("400x200", True), ("20x5", False)):
+            for view in range(5):
+                for images in ("0", "1"):
+                    shown = watch(exe, folder, view, b"[i] info", size, images)    # the first drawing
+                    shown = re.sub(r"\x1b7.*?(\x1b8|$)", "", shown[shown.find("\x1b[2J"):], flags=re.S)
+                    rows = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[78]", "", re.sub(r"\x1b\[(\d+)C", lambda m: " " * int(m[1]), row)) for row in shown.replace("\r", "").split("\n")]
+                    width = max(int(size.split("x")[0]) - 1, 74)
+                    test(f"watch, window {size}, view {view}, images {images}", ("╭─ speed" in shown) == boxes
+                         and max(map(len, rows)) <= width, (max(map(len, rows)), ascii(max(rows, key=len))))
         test("version", re.match(r"Bolt \d+\.\d+\.\d+, job version \d+", run(exe, "--version").stdout) is not None)
 
         first, again = model(good), model(good, "other.json")
@@ -799,8 +809,15 @@ def training(exe) -> Tests:
         test("static: watch, volume", "volume" in watch(exe, folder, 3, b"distortion"))
         test("static: the level of the capture is back", 0 < esr < 1.5, esr)
         job["training"]["epochs"] = 3
+        progress.write_text(json.dumps(dict(p, elapsed=1000)), "utf-8")
         r, p = train()
         test("static: resume", "Resumed from epoch 2" in r.stdout and p["completed_epoch"] == 3, r.stdout + r.stderr)
+        test("elapsed: a resumed training goes on counting", 1000 < p["elapsed"] < 1100, p["elapsed"])
+        test("elapsed: on the screen", " elapsed" in watch(exe, folder, until=b" elapsed", size="120x40"))
+        (folder / "checkpoint.bin").rename(folder / "kept.bin")
+        r, p = train()
+        test("elapsed: from the start it is zero again", p["completed_epoch"] == 3 and 0 < p["elapsed"] < 100, p["elapsed"])
+        (folder / "kept.bin").replace(folder / "checkpoint.bin")
         job["data"]["train"] = [{"file": "b.wav"}]
         r, p = train()
         test("static: another capture rejected", r.returncode == 3 and "another capture" in p.get("error", ""), r.stderr)

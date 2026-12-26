@@ -43,7 +43,15 @@ public:
                     history.push_back(record);
         progress["esr_history"] = std::move(history);
         progress["completed_epoch"] = epoch;
+        if (!epoch)    // from the start: the time of an earlier training does not count
+            started = std::chrono::steady_clock::now();
     }
+
+    // Seconds of training, all runs together; without the pauses
+    double Elapsed() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(); }
+
+    // A pause just ended: it does not count
+    void Skip(std::chrono::steady_clock::duration pause) { started += pause; }
 
     // full or lite: null if that width is not trained. best: the best ESR of Full (of Lite if it is the only one)
     void Epoch(size_t epoch, const Json& full, const Json& lite, double bestFull)
@@ -60,7 +68,7 @@ public:
     void Write(const Json& changes)
     {
         progress.update(changes);
-        progress["elapsed"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        progress["elapsed"] = Elapsed();
         Save("progress.json", progress);
     }
 

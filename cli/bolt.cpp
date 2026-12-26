@@ -608,6 +608,7 @@ public:
             char pressed = 0;
             view.step = 0;
             view.steps = batches.size();
+            view.elapsed = control.Elapsed();
             screen.Draw(view);
             for (size_t done = 0; done < batches.size(); done++)
             {
@@ -628,7 +629,9 @@ public:
                             key = screen.Key();
                         } while (key == 0 && control.Request().empty());
                         view.paused = false;
-                        begin += std::chrono::steady_clock::now() - since;
+                        const auto pause = std::chrono::steady_clock::now() - since;
+                        begin += pause;
+                        control.Skip(pause);
                         screen.Draw(view);
                     }
                     quit = quit || key == 'q';
@@ -647,6 +650,7 @@ public:
                         { "iterations_per_second", speed },
                         { "eta", ((double)(epochs - epoch) * batches.size() - (done + 1)) / speed } });
                     view.step = done + 1;
+                    view.elapsed = control.Elapsed();
                     view.speed = speed;
                     view.eta = ((double)(epochs - epoch) * batches.size() - (done + 1)) / speed;
                     screen.Update(view);
@@ -682,6 +686,7 @@ public:
             view.step = 0;
             view.speed = batches.size() / training;
             view.eta = (double)(epochs - epoch) * seconds;
+            view.elapsed = control.Elapsed();
             {
                 const auto lock = screen.Lock();
                 if (job.active[1])
@@ -895,7 +900,7 @@ void Watch(const pnam::fs::path& dir)
         const pnam::Json p = file ? pnam::Json::parse(file, nullptr, false) : pnam::Json();
         if (!p.is_object())
         {
-            view.note = "waiting for Bolt to start";
+            view.note = "waiting for Bolt";
             view.paused = true;
         }
         else
@@ -909,6 +914,7 @@ void Watch(const pnam::fs::path& dir)
             view.steps = (size_t)number("train_batches");
             view.step = status == "running" && number("batch_fraction") < 1 ? (size_t)number("batches_completed") : 0;
             view.speed = number("iterations_per_second");
+            view.elapsed = p.contains("elapsed") ? number("elapsed") : -1;
             view.eta = status == "running" && p.contains("eta") && p["eta"].is_number() ? p["eta"].get<double>() : -1;
 
             const auto touched = pnam::fs::last_write_time(progressPath, error);

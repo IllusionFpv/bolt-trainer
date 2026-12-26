@@ -172,6 +172,7 @@ comparisons, `"initial_weights": "weights.f32"` (optional) takes them from a fil
 `esr_history`, `export`. With Bolt's job:
 
 - `status`: `running`, `paused`, `stopped`, `completed` or **`failed`**, with `error` (for ParaNAM jobs too).
+- `elapsed`: seconds of training, over all the runs that resumed from one another; pauses do not count.
 - `global_step` is here, and there is no `resume-0.json`.
 - `normalization` (static models only): how much the capture was scaled for the training. The `.nam` already has its level back.
 

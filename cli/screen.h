@@ -3,7 +3,8 @@
 // output is a terminal (when it goes to a file, the usual lines are printed). PNAM_SCREEN=0 turns it off, PNAM_SCREEN=1
 // forces it on. Full in blue, Lite in orange, always with the name next to it. Where the terminal can draw sixel images
 // (Windows Terminal, xterm, foot...) bars, curves, maps and rocket are images, elsewhere characters; PNAM_SIXEL=0/1
-// chooses, PNAM_VIEW=0..4 is the starting view.
+// chooses, PNAM_VIEW=0..4 is the starting view. The drawing follows the size of the window: with enough rows there are four
+// boxes at the top, in a small one the header is compact. PNAM_SIZE=120x40 takes the place of the window (for the tests).
 #pragma once
 
 #include <algorithm>
@@ -109,7 +110,7 @@ public:
     struct State
     {
         size_t epoch = 0, epochs = 0, step = 0, steps = 0;    // epoch = finished ones
-        double speed = 0, eta = -1;
+        double speed = 0, eta = -1, elapsed = -1;    // seconds; negative = not known
         bool paused = false;       // engine off: paused, or nothing is running
         bool watching = false;     // only watching a training of another process
         std::string note;          // its state, when it is not running
@@ -228,12 +229,11 @@ public:
             net.sync(), synced = std::chrono::steady_clock::now();
     }
 
-    // New progress, without waiting: if the drawing is busy it arrives on the next round
+    // New progress, without waiting: the drawing takes it on the next round
     void Update(const State& state)
     {
-        const std::unique_lock<std::recursive_mutex> lock(mutex, std::try_to_lock);
-        if (lock)
-            last = state;
+        const std::lock_guard<std::mutex> lock(handing);
+        next = state;
     }
 
     // State that must be seen right away (start and end of an epoch, pause); the first time it starts the drawing
@@ -241,11 +241,8 @@ public:
     {
         if (!active)
             return;
-        {
-            const auto lock = Lock();
-            last = state;
-            dirty = true;
-        }
+        Update(state);
+        dirty = true;
         if (!painter.joinable())
         {
             running = true;
@@ -261,7 +258,7 @@ public:
         running = false;
         painter.join();
         closing = true;
-        Write(Compose(last));
+        Write(Compose() + Show());
     }
 
 private:
@@ -270,18 +267,26 @@ private:
         while (running)
         {
             std::string out;
+            bool drawing = false;
             {
                 const auto lock = Lock();
                 if (keys && Keys())
                     dirty = true;
                 // each view has its own pace: the waveform is expensive and changes slowly
-                const auto every = std::chrono::milliseconds(
-                    details && std::chrono::steady_clock::now() - opened < std::chrono::duration<double>(Opening + 0.05) ? 30
-                    : !graphics || !view || view == 3 ? 120 : 160);
-                if (dirty || std::chrono::steady_clock::now() - painted >= every)
-                    out = Compose(last), dirty = false;
+                const bool moving = details && std::chrono::steady_clock::now() - opened < std::chrono::duration<double>(Opening + 0.05);
+                // larger images are drawn less often, or the terminal gets too much to read
+                const double area = graphics ? std::sqrt(std::max(wide * (double)body / (74 * 18), 1.0)) : 1;
+                const auto every = std::chrono::milliseconds(moving ? 30 : (int)((!graphics || !view || view == 3 ? 120 : 160) * area));
+                // a large window takes longer: never more than about a third of the time goes in drawing
+                if (dirty || std::chrono::steady_clock::now() - painted >= std::max<std::chrono::steady_clock::duration>(every, 3 * cost))
+                    drawing = true, dirty = false, out = Compose();
             }
-            Write(out);    // outside the lock: the terminal may take a while
+            if (drawing)    // outside the lock: the images take a while to encode, and the terminal to read them
+            {
+                out = Show() + out;
+                cost = std::chrono::steady_clock::now() - painted;
+                Write(out);
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     }
@@ -326,9 +331,17 @@ private:
     }
 
     // The current screen, as text to send to the terminal
-    std::string Compose(const State& state)
+    // Draws everything in lines and pictures; returns what goes on top of them (the [i] panel)
+    std::string Compose()
     {
+        {
+            const std::lock_guard<std::mutex> lock(handing);
+            last = next;
+        }
+        const State& state = last;
         painted = std::chrono::steady_clock::now();
+        Measure();
+        Sample(state);
         view = std::min(view, Tabs() - 1);
         for (int side = 0; side < 2; side++)
         {
@@ -337,7 +350,7 @@ private:
                 born[side] = painted;
             bestSeen[side] = epoch;
         }
-        std::vector<std::string> lines;
+        lines.clear();
         pictures.clear();
         Top(lines, state);
         const size_t top = pictures.size();
@@ -361,18 +374,15 @@ private:
             Curve(lines, lite, "Lite", "\x1b[38;5;208m");
             Sky(lines, state);
         }
-        while (lines.size() < TopRows + Body())
+        while (lines.size() < topRows + body)
             lines.push_back("");
-        frozen.assign(lines.begin() + TopRows, lines.end());
+        frozen.assign(lines.begin() + topRows, lines.end());
         frozenPictures.assign(pictures.begin() + top, pictures.end());
         // the keys at the bottom of the window (the last row is left to the cursor). Not in the last screen: the summary goes below
-        while (!closing && lines.size() + 2 < Height())
+        while (!closing && lines.size() + 2 < window.second)
             lines.push_back("");
         Footer(lines, state);
-        std::string text = Show(lines);
-        if (details)
-            text += Popup(state, lines.size());
-        return text;
+        return details ? Popup(state, lines.size()) : std::string();
     }
 
     static constexpr int Up = 1000, Down = 1001, Left = 1002, Right = 1003;
@@ -383,29 +393,51 @@ private:
     static constexpr const char* Violet = "\x1b[38;5;141m";
     static constexpr const char* Plain = "\x1b[0m";
 
-    static constexpr size_t TopRows = 4;
+    size_t topRows = 4, body = 18;    // header and view, in rows (Measure)
+    int wide = 74;                    // columns used
+    bool roomy = false;               // there is space for the boxes
+    std::pair<size_t, size_t> window{ 0, 0 };
     static constexpr double Opening = 0.3;    // seconds to open the info
 
     // How many views there are: a static model has no hypernetwork, a network of another shape only its progress
     int Tabs() const { return !net.read ? 1 : net.knobs.empty() ? Views - 1 : Views; }
 
-    // Rows between header and keys, the same for all views: those of the net view (with characters, those of the map)
-    size_t Body() const
+    // Fits header and view to the window. If its size changed, everything is drawn again
+    void Measure()
     {
-        const size_t body = (net.knobs.empty() ? 3 : std::min<size_t>(net.knobs.size(), 8)) + 15;
-        return graphics ? body : std::max<size_t>(body, 24);
+        const std::pair<size_t, size_t> now = Window();
+        // the least a view needs, the same for all: the rows of the net view (with characters, those of the map)
+        size_t least = (net.knobs.empty() ? 3 : std::min<size_t>(net.knobs.size(), 8)) + 15;
+        if (!graphics)
+            least = std::max<size_t>(least, 24);
+        constexpr size_t Boxes = 7, Below = 2;    // rows of the header with the boxes; keys and cursor
+        wide = now.first ? std::clamp((int)now.first - 1, 74, 240) : 74;
+        roomy = now.first >= 75 && now.second >= Boxes + least + Below;
+        topRows = roomy ? Boxes : 4;
+        body = roomy ? std::min<size_t>(now.second - Boxes - Below, 70) : least;
+        if (now != window)
+            drawn = 0, shownLayout.clear(), shown.clear(), frozen.clear(), frozenPictures.clear();
+        window = now;
     }
 
-    // The rows of the terminal window (0 if there is none, e.g. with output to a file)
-    static size_t Height()
+    // Columns and rows of the terminal window (0 if there is none, e.g. with output to a file)
+    static std::pair<size_t, size_t> Window()
     {
+        if (const char* size = std::getenv("PNAM_SIZE"))
+        {
+            unsigned columns = 0, rows = 0;
+            if (std::sscanf(size, "%ux%u", &columns, &rows) == 2)
+                return { columns, rows };
+        }
 #ifdef _WIN32
         CONSOLE_SCREEN_BUFFER_INFO window;
         return GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &window)
-            ? (size_t)(window.srWindow.Bottom - window.srWindow.Top + 1) : 0;
+            ? std::pair<size_t, size_t>(window.srWindow.Right - window.srWindow.Left + 1, window.srWindow.Bottom - window.srWindow.Top + 1)
+            : std::pair<size_t, size_t>(0, 0);
 #else
         winsize window{};
-        return ioctl(STDOUT_FILENO, TIOCGWINSZ, &window) == 0 ? window.ws_row : 0;
+        return ioctl(STDOUT_FILENO, TIOCGWINSZ, &window) == 0 ? std::pair<size_t, size_t>(window.ws_col, window.ws_row)
+            : std::pair<size_t, size_t>(0, 0);
 #endif
     }
 
@@ -421,9 +453,21 @@ private:
 
         const double part = state.steps ? (double)state.step / state.steps : 0;
         const double total = state.epochs ? (state.epoch + part) / state.epochs : 0;
-        std::string bars = "Total  " + Progress(lines.size(), 7, total, sixel::VioletRamp, 22) + Format(" %3.0f%%   ", 100 * total);
-        bars += "Epoch " + Progress(lines.size(), 7 + 22 + 8 + 6, part, sixel::CyanRamp, 22) + Format(" %3.0f%%", 100 * part);
+        if (roomy)
+            Boxes(lines, state);
+        const int bar = (wide - 30) / 2;
+        std::string bars = "Total  " + Progress(lines.size(), 7, total, sixel::VioletRamp, bar) + Format(" %3.0f%%   ", 100 * total);
+        bars += "Epoch " + Progress(lines.size(), 7 + bar + 8 + 6, part, sixel::CyanRamp, bar) + Format(" %3.0f%%", 100 * part);
         lines.push_back(bars);
+        const auto rule = [&]
+        {
+            std::string line = Grey;
+            for (int i = 0; i < wide; i++)
+                line += "─";
+            lines.push_back(line + Plain);
+        };
+        if (roomy)
+            return rule();
 
         std::string stats = Format("epoch %zu/%zu", state.epoch, state.epochs);
         stats += state.speed > 0 ? Format("   %.0f it/s", state.speed) : std::string("   - it/s");
@@ -435,28 +479,111 @@ private:
             stats += std::string("   ") + Orange + "Lite" + Plain + Format(" %.5f", lite.history.back());
         lines.push_back(stats);
 
-        std::string rule = Grey;
-        for (int i = 0; i < 74; i++)
-            rule += "─";
-        lines.push_back(rule + Plain);
+        rule();
+    }
+
+    // Now and then notes the speed, for its small chart
+    void Sample(const State& state)
+    {
+        if (state.paused || state.speed <= 0 || painted - sampled < std::chrono::seconds(1))
+            return;
+        sampled = painted;
+        speeds.push_back(state.speed);
+        if (speeds.size() > 200)
+            speeds.erase(speeds.begin());
+    }
+
+    // Values as small columns, in log scale: the last ones, or all of them (whole; the best of each group). The scale is never
+    // narrower than span (a ratio), so that a steady value looks steady
+    static std::string Spark(const std::vector<double>& values, size_t columns, double span, bool whole)
+    {
+        static const char* blocks[] = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" };
+        const size_t count = std::min(values.size(), columns);
+        std::vector<double> logs;
+        for (size_t c = 0; c < count; c++)
+        {
+            double low = INFINITY;
+            for (size_t i = whole ? c * values.size() / count : values.size() - count + c, end = whole ? (c + 1) * values.size() / count : i + 1; i < end; i++)
+                low = std::min(low, values[i]);
+            logs.push_back(std::log(std::isfinite(low) ? std::max(low, 1e-9) : 1.0));
+        }
+        if (logs.empty())
+            return "";
+        auto [low, high] = std::minmax_element(logs.begin(), logs.end());
+        const double middle = (*low + *high) / 2, half = std::max((*high - *low) / 2, std::log(span) / 2);
+        std::string text;
+        for (double v : logs)
+            text += blocks[std::clamp((int)std::lround(7 * (v - middle + half) / (2 * half)), 0, 7)];
+        return text;
+    }
+
+    // The boxes at the top: speed, time, and the ESR of each size. Title, number with its small chart, one more row
+    void Boxes(std::vector<std::string>& lines, const State& state)
+    {
+        struct Box
+        {
+            std::string title, colour, number, below;
+            std::vector<double> chart;
+            bool whole = false;
+        };
+        std::vector<Box> boxes;
+        boxes.push_back({ "speed", Violet, state.speed > 0 ? Format("%.0f it/s", state.speed) : std::string("- it/s"),
+            Format(wide >= 120 ? "epoch %zu/%zu, step %zu/%zu" : "epoch %zu/%zu", state.epoch, state.epochs, state.step, state.steps), speeds });
+        boxes.push_back({ "time left", Violet, state.eta >= 0 ? Time(state.eta) : std::string("-"),
+            state.elapsed >= 0 ? Time(state.elapsed) + " elapsed" : std::string(), {} });
+        for (const Width* width : { &full, &lite })
+            if (width->active)
+                boxes.push_back({ width == &full ? "Full ESR" : "Lite ESR", width == &full ? Blue : Orange,
+                    width->history.empty() ? std::string("-") : Format("%.5f", width->history.back()),
+                    width->bestEpoch ? Format(wide >= 100 ? "best %.5f, epoch %zu" : "%.5f @%zu", width->best, width->bestEpoch)
+                    : std::string("after an epoch"), width->history, true });
+
+        std::string rows[4];
+        int left = wide;
+        for (size_t i = 0; i < boxes.size(); i++)
+        {
+            const Box& box = boxes[i];
+            const int size = left / (int)(boxes.size() - i), inside = size - 4;
+            left -= size;
+            auto cut = [&](const std::string& text) { return text.substr(0, inside); };
+            std::string edge, line;
+            for (int c = 0; c < size - 5 - (int)box.title.size(); c++)
+                edge += "─";
+            for (int c = 0; c < size - 2; c++)
+                line += "─";
+            rows[0] += box.colour + "╭─ " + box.title + " " + edge + "╮" + Plain;
+            const std::string number = cut(box.number);
+            const int room = inside - (int)number.size() - 2;
+            const std::string chart = room > 0 ? Spark(box.chart, room, 1.5, box.whole) : std::string();
+            const int used = room > 0 ? (int)std::min<size_t>(box.chart.size(), room) : 0;
+            rows[1] += box.colour + "│ " + Plain + "\x1b[1m" + number + Plain + std::string(inside - number.size() - used, ' ')
+                + box.colour + chart + " │" + Plain;
+            const std::string below = cut(box.below);
+            rows[2] += box.colour + "│ " + Grey + below + std::string(inside - below.size(), ' ') + box.colour + " │" + Plain;
+            rows[3] += box.colour + "╰" + line + "╯" + Plain;
+        }
+        lines.insert(lines.end(), rows, rows + 4);
     }
 
     // The [i] panel: what you need to know once, not at every glance
     // The info box, above the still view: it opens from the middle of the screen upwards and downwards
     std::string Popup(const State& state, size_t total) const
     {
-        constexpr size_t Wide = 72, Column = 1;
+        constexpr size_t Wide = 72;
+        const size_t Column = (wide - Wide) / 2;
         std::vector<std::string> rows = { "" };
         rows.insert(rows.end(), info.begin(), info.end());
         rows.push_back(Format("step %zu of %zu in the epoch", state.step, state.steps));
+        if (state.elapsed >= 0)
+            rows.push_back("elapsed: " + Time(state.elapsed));
         rows.push_back(std::string("graphics: ") + (graphics ? "sixel" : "characters"));
         rows.push_back("");
 
-        const size_t body = total - TopRows - 1, full = std::min(rows.size() + 2, body);
+        const size_t space = total - topRows - 1, full = std::min(rows.size() + 2, space);
         const double age = std::chrono::duration<double>(painted - opened).count() / Opening;
         const double grown = 1 - (1 - std::min(age, 1.0)) * (1 - std::min(age, 1.0));
         const size_t high = std::clamp((size_t)std::lround(full * grown), (size_t)2, full);
-        const size_t first = TopRows + (body - high) / 2;
+        const size_t first = topRows + (space - high) / 2;
 
         auto edge = [&](const char* left, const char* title, size_t used, const char* right)
         {
@@ -494,18 +621,35 @@ private:
 
     void Footer(std::vector<std::string>& lines, const State& state)
     {
-        std::string help = state.watching ? (state.note.empty() ? std::string() : state.note + "   ") + "[q] close"
-            : state.paused ? "PAUSED   [p] resume   [q] stop" : "[p] pause   [q] stop";
+        // in characters, not bytes
+        auto size = [](const std::string& text) { return (int)std::count_if(text.begin(), text.end(), [](char c) { return ((unsigned char)c & 0xC0) != 0x80; }); };
+        std::string help = state.watching ? "[q] close" : state.paused ? "PAUSED   [p] resume   [q] stop" : "[p] pause   [q] stop";
+        if (state.watching && !state.note.empty())
+        {
+            std::string note = state.note;    // an error may be long: what matters is its start, and the key to close
+            const int room = wide - size(help) - 3;
+            if (size(note) > room)
+            {
+                while (size(note) > room - 1 || ((unsigned char)note.back() & 0xC0) == 0x80)
+                    note.pop_back();
+                note += "…";
+            }
+            help = note + "   " + help;
+        }
+        std::vector<std::string> more;    // as many as fit
         if (net.read)
-            help += "   [v] view";
-        help += "   [i] info";
+            more.push_back("   [v] view");
+        more.push_back("   [i] info");
         if (view >= 3 && !details && !net.knobs.empty())
-            help += view == 3 && graphics ? "   [←→] knob  [↑↓] turn" : "   [↑↓] knob  [←→] turn";
+            more.push_back(view == 3 && graphics ? "   [←→] knob  [↑↓] turn" : "   [↑↓] knob  [←→] turn");
+        for (const std::string& part : more)
+            if (size(help) + size(part) <= wide)
+                help += part;
         lines.push_back(keys ? help : "");
     }
 
     // Rewrites in place: the changed rows and the changed images. If the layout changes, everything
-    std::string Show(const std::vector<std::string>& lines)
+    std::string Show()
     {
         std::string layout = std::to_string(view) + (details ? "i" : "") + "/" + std::to_string(lines.size());
         for (const Picture& picture : pictures)
@@ -521,11 +665,12 @@ private:
         for (size_t i = 0; i < pictures.size(); i++)
         {
             const Picture& picture = pictures[i];
-            if (picture.data == shownPictures[i])
+            const std::string data = picture.canvas.Encode(palette);
+            if (data == shownPictures[i])
                 continue;
-            text += "\x1b" "7" + Format("\x1b[%zuF", lines.size() - picture.line) + Format("\x1b[%zuC", picture.column) + picture.data
+            text += "\x1b" "7" + Format("\x1b[%zuF", lines.size() - picture.line) + Format("\x1b[%zuC", picture.column) + data
                 + "\x1b" "8";
-            shownPictures[i] = picture.data;
+            shownPictures[i] = data;
         }
         shown = lines;
         shownLayout = layout;
@@ -568,14 +713,15 @@ private:
     struct Picture
     {
         size_t line = 0, column = 0;
-        std::string data;
+        sixel::Canvas canvas;
     };
 
     // Puts an image at (row, column) and returns the jump that takes up its columns in a line of text
-    std::string Place(size_t line, size_t column, const sixel::Canvas& canvas)
+    std::string Place(size_t line, size_t column, sixel::Canvas canvas)
     {
-        pictures.push_back({ line, column, canvas.Encode(palette) });
-        return Gap(canvas.width / CellWidth);
+        const int columns = canvas.width / CellWidth;
+        pictures.push_back({ line, column, std::move(canvas) });
+        return Gap(columns);
     }
 
     static std::string Gap(int columns) { return Format("\x1b[%dC", columns); }
@@ -621,19 +767,30 @@ private:
                 line += Format("  ESR %.5f", width->history.back());
             if (width->bestEpoch)
                 line += Format("   best %.5f at epoch %zu", width->best, width->bestEpoch);
-            lines.push_back(line);
+            if (!roomy)    // otherwise it is in the boxes
+                lines.push_back(line);
             for (double v : width->history)
                 if (std::isfinite(v) && v > 0)
                     low = std::min(low, v), high = std::max(high, v);
         }
 
-        constexpr int Left = 8, Columns = 64, Rocket = 4;
-        const size_t used = lines.size() - TopRows + Rocket;
-        const int Rows = (int)std::max<size_t>(Body() > used ? Body() - used : 0, 7);
+        if (roomy)
+        {
+            std::string legend = "        ";
+            if (full.active)
+                legend += std::string(Blue) + "Full ───   " + Plain;
+            if (lite.active)
+                legend += std::string(Orange) + "Lite ───   " + Plain;
+            lines.push_back(legend + Grey + "goal 0.01 ╌╌╌   ○ best" + Plain);
+        }
+        constexpr int Left = 8, Rocket = 4;
+        const int Columns = wide - Left - 2;
+        const size_t used = lines.size() - topRows + Rocket;
+        const int Rows = (int)std::max<size_t>(body > used ? body - used : 0, 7);
         sixel::Canvas canvas(Columns * CellWidth, Rows * CellHeight);
         // the sky behind: still stars that twinkle, dimmer than the rocket's; chart and curves go on top
         const double clock = std::chrono::duration<double>(painted.time_since_epoch()).count();
-        for (int i = 0; i < 56; i++)
+        for (int i = 0; i < 56 * canvas.width / 640; i++)
         {
             const int x = 6 + (i * 241 + i * i * 17) % (canvas.width - 12), y = 6 + (i * 97 + i * i * 5) % (canvas.height - 12);
             const double shine = 0.5 + 0.5 * std::sin(clock * (1.3 + i % 5 * 0.5) + i * 2.4);
@@ -800,11 +957,13 @@ private:
                 }
             };
 
-        constexpr int Columns = 72, Rows = 4, Scale = 4, Length = 30 * Scale;
+        constexpr int Rows = 4, Scale = 4, Length = 30 * Scale;
+        const int Columns = wide - 2;
         sixel::Canvas canvas(Columns * CellWidth, Rows * CellHeight);
-        for (int i = 0; i < 44; i++)    // stars on two planes: they scroll backwards and twinkle, each at its own pace
+        for (int i = 0; i < 44 * Columns / 72; i++)    // stars on two planes: they scroll backwards and twinkle, each at its own pace
         {
-            const int depth = 1 + i % 2, x = (int)std::fmod(i * 197.0 + canvas.width * 100 - flown * depth * 3, canvas.width);
+            const double place = std::fabs(std::fmod(std::sin(i * 12.9898) * 43758.5453, 1.0));    // scattered, at any width
+            const int depth = 1 + i % 2, x = (int)std::fmod(place * canvas.width + canvas.width * 100 - flown * depth * 3, canvas.width);
             const int y = 3 + (i * 53) % (canvas.height - 7);
             const double shine = 0.5 + 0.5 * std::sin(clock * (1.7 + i % 5 * 0.6) + i * 2.4);
             if (i % 7 == 3)    // the big ones: core, halo and four rays that stretch
@@ -917,7 +1076,7 @@ private:
     // how much they changed during the last epoch (log scale on the largest change seen)
     void Weights(std::vector<std::string>& lines)
     {
-        constexpr size_t Cells = 32;
+        const size_t Cells = std::max(32, (wide - 14) / 2);
         std::vector<float> weights, hidden;
         net.read(Values(false), weights, hidden);
 
@@ -943,7 +1102,7 @@ private:
             return;
         }
         lines.push_back(std::string("layer  dil. WEIGHTS ") + net.name + ": " + Blue + "neg." + Plain + ", " + Orange + "pos." + Plain
-            + "          CHANGED in the last epoch");
+            + std::string(Cells - 22, ' ') + "CHANGED in the last epoch");
 
         for (size_t l = 0; l < net.layers.size(); l++)
         {
@@ -981,11 +1140,11 @@ private:
     // epoch the profile is white
     void WeightMap(std::vector<std::string>& lines, const std::vector<float>& weights, const std::vector<float>& change)
     {
-        constexpr int Columns = 63, Left = 11, Points = 40;
-        const int layers = (int)net.layers.size(), rows = (int)Body() - 1;
+        constexpr int Left = 11, Points = 40;
+        const int Columns = wide - Left, layers = (int)net.layers.size(), rows = (int)body - 1;
         sixel::Canvas canvas(Columns * CellWidth, rows * CellHeight);
         const double now = std::chrono::duration<double>(painted.time_since_epoch()).count();
-        constexpr double Peak = 19;
+        const double Peak = 19 * std::max(canvas.height / 340.0, 1.0);
         const double step = (canvas.height - Peak - 12.0) / std::max(layers - 1, 1);
         const double spot = std::fmod(now * 7, layers + 6.0) - 3;    // the lit layer
 
@@ -1045,8 +1204,9 @@ private:
     // of the 1x1 convolution (amber positive, blue negative). The strongest are drawn; those changed in the last epoch flash
     void WeightNet(std::vector<std::string>& lines, const std::vector<float>& weights, const std::vector<float>& change)
     {
-        constexpr int Columns = 74, Gap = 32, First = 18;
-        const int layers = (int)net.layers.size(), channels = net.name == "Lite" ? 3 : 8, rows = (int)Body() - 1;
+        constexpr int First = 18;
+        const int Columns = wide, layers = (int)net.layers.size(), channels = net.name == "Lite" ? 3 : 8, rows = (int)body - 1;
+        const int Gap = (Columns * CellWidth - 2 * First) / std::max(layers - 1, 1);
         sixel::Canvas canvas(Columns * CellWidth, rows * CellHeight);
         const double now = std::chrono::duration<double>(painted.time_since_epoch()).count();
         const double step = (canvas.height - 24.0) / std::max(channels - 1, 1);
@@ -1227,14 +1387,15 @@ private:
             line += std::string(part > 0.5 ? Orange : Grey) + (part > 0.66 ? "●" : part > 0.2 ? "•" : "○") + Plain;
             line += (int)(l + 4 - phase) % 4 == 0 ? "•─" : "──";
         }
-        lines.push_back(line + "▶ out");
+        lines.push_back(line + (wide >= 78 ? "▶ out" : "▶"));
         lines.push_back("    layers 1 … " + Format("%zu", moved.size()));
     }
 
     // The knobs as on a pedal, six per row: the lit arc tells how far they are turned, name and value below
     void Dials(std::vector<std::string>& lines, size_t first, size_t shown)
     {
-        constexpr int Cell = 12, PerRow = 6;
+        constexpr int PerRow = 6;
+        const int Cell = wide / PerRow;
         for (size_t start = 0; start < shown; start += PerRow)
         {
             const size_t count = std::min<size_t>(PerRow, shown - start);
@@ -1273,7 +1434,7 @@ private:
                 canvas.Ball(x, y, 3.5, ramp, 1.0);
 
                 const std::string value = Format("%.4g", knob.value);
-                const std::string name = knob.name.substr(0, Cell - 4 - std::min<size_t>(value.size(), 5));
+                const std::string name = knob.name.substr(0, (size_t)Cell - 4 - std::min<size_t>(value.size(), 5));
                 const int used = (int)(name.size() + value.size()) + 3;
                 const int before = std::max((Cell - used) / 2, 0), after = std::max(Cell - used - before, 0);
                 names += std::string(before, ' ') + (mine ? std::string(Amber) + "▸ " : std::string("  ")) + name + " " + value + Plain
@@ -1289,8 +1450,9 @@ private:
     // Oscilloscope and input -> output curve, in a single image: the wave scrolls, a dot runs along the curve
     void Scope(std::vector<std::string>& lines, float level, int period)
     {
-        constexpr int Columns = 74, Wide = 520, Side = 180;
-        const int rows = std::max((int)(TopRows + Body()) - (int)lines.size() - 1, 6), total = (int)waveOut.size();
+        const int Columns = wide;
+        const int rows = std::max((int)(topRows + body) - (int)lines.size() - 1, 6), total = (int)waveOut.size();
+        const int Side = std::clamp(rows * CellHeight, 180, std::max(Columns * CellWidth / 4, 180)), Wide = Columns * CellWidth - Side - 40;
         sixel::Canvas canvas(Columns * CellWidth, rows * CellHeight);
         const int high = canvas.height, middle = high / 2, left = Columns * CellWidth - Side;
         const double reach = middle - 8;
@@ -1448,7 +1610,7 @@ private:
         if (waveOut.empty())
             return;
         {
-            constexpr int Wide = 72, High = 9;
+            const int Wide = wide - 2, High = std::max((int)(topRows + body) - (int)lines.size() - 1, 9) / 2 * 2 - 1;
             std::vector<std::string> rows(High, std::string(Wide, ' '));
             for (int x = 0; x < Wide; x++)
             {
@@ -1526,7 +1688,10 @@ private:
         lines.push_back(Format("hypernetwork: %zu neurons  →  %zu weights  →  %zu layers (%s network)", hidden.size(), net.generated,
             net.layers.size(), net.name.c_str()));
 
-        constexpr int Columns = 74, Rows = 12, High = 150, First = 338, Gap = 17;
+        const int Columns = wide, Rows = std::max((int)(topRows + body) - (int)lines.size() - 1, 12);
+        const double across = Columns / 74.0, down = Rows / 12.0;    // everything was laid out on 74 x 12 cells
+        const int High = (int)(150 * down), Gap = (int)(17 * across), First = (int)(338 * across);
+        const double knobX = 24 * across, joinX = 292 * across;
         sixel::Canvas canvas(Columns * CellWidth, Rows * CellHeight);
         const double pulse = std::fmod(std::chrono::duration<double>(painted.time_since_epoch()).count() * 0.6, 1.0);
         const double middle = High / 2.0;
@@ -1537,7 +1702,7 @@ private:
         const size_t knobs = std::min<size_t>(net.knobs.size(), 8), neurons = std::min<size_t>(hidden.size(), 32);
         auto knobY = [&](size_t k) { return (k + 0.5) * High / knobs; };
         // the neurons on two staggered rows
-        auto neuronX = [&](size_t i) { return i % 2 ? 188.0 : 160.0; };
+        auto neuronX = [&](size_t i) { return (i % 2 ? 188.0 : 160.0) * across; };
         auto neuronY = [&](size_t i) { return 8 + i * (High - 16.0) / std::max<size_t>(neurons - 1, 1); };
         // a spark running along the link
         auto spark = [&](double x0, double y0, double x1, double y1, double offset, int ramp, double strength)
@@ -1549,30 +1714,30 @@ private:
 
         for (size_t k = 0; k < knobs; k++)
             for (size_t i = 0; i < neurons; i++)
-                canvas.Curve(24, knobY(k), neuronX(i), neuronY(i), sixel::CyanRamp, k == selected ? 0.32 : 0.14);
+                canvas.Curve(knobX, knobY(k), neuronX(i), neuronY(i), sixel::CyanRamp, k == selected ? 0.32 : 0.14);
         for (size_t i = 0; i < neurons; i++)
         {
             const double size = std::fabs(hidden[i]) / top;
-            canvas.Curve(neuronX(i), neuronY(i), 292, middle, hidden[i] < 0 ? sixel::BlueRamp : sixel::AmberRamp, 0.15 + 0.45 * size);
+            canvas.Curve(neuronX(i), neuronY(i), joinX, middle, hidden[i] < 0 ? sixel::BlueRamp : sixel::AmberRamp, 0.15 + 0.45 * size);
         }
         for (size_t i = 0; i < neurons; i++)
         {
             if (knobs)
-                spark(24, knobY(selected % knobs), neuronX(i), neuronY(i), 0.13 * (double)i, sixel::CyanRamp, 0.9);
+                spark(knobX, knobY(selected % knobs), neuronX(i), neuronY(i), 0.13 * (double)i, sixel::CyanRamp, 0.9);
             if (std::fabs(hidden[i]) > 0.25f * top)
-                spark(neuronX(i), neuronY(i), 292, middle, 0.07 * (double)i, sixel::LightRamp, 0.8);
+                spark(neuronX(i), neuronY(i), joinX, middle, 0.07 * (double)i, sixel::LightRamp, 0.8);
         }
         for (size_t k = 0; k < knobs; k++)
-            canvas.Ball(24, knobY(k), 10, k == selected ? sixel::AmberRamp : sixel::CyanRamp, k == selected ? 1.0 : 0.7);
+            canvas.Ball(knobX, knobY(k), 10, k == selected ? sixel::AmberRamp : sixel::CyanRamp, k == selected ? 1.0 : 0.7);
         for (size_t i = 0; i < neurons; i++)
         {
             const double size = std::fabs(hidden[i]) / top;
             canvas.Ball(neuronX(i), neuronY(i), 3.5 + 3.5 * size, hidden[i] < 0 ? sixel::BlueRamp : sixel::AmberRamp, 0.45 + 0.55 * size);
         }
-        canvas.Ball(300, middle, 14, sixel::VioletRamp, 0.95);    // the generated weights
+        canvas.Ball(300 * across, middle, 14, sixel::VioletRamp, 0.95);    // the generated weights
 
         // the layers: a small column each with its channels; a wave goes through them
-        canvas.Curve(314, middle, First + (moved.size() - 1) * Gap, middle, sixel::VioletRamp, 0.35);
+        canvas.Curve(314 * across, middle, First + (moved.size() - 1) * Gap, middle, sixel::VioletRamp, 0.35);
         const size_t channels = net.name == "Lite" ? 3 : 8;
         for (size_t l = 0; l < moved.size(); l++)
         {
@@ -1581,7 +1746,7 @@ private:
             const double wave = std::max(0.0, 1 - std::fabs(pulse * (moved.size() + 6) - 3 - (double)l) / 3);
             for (size_t c = 0; c < channels; c++)
             {
-                const double y = middle + ((double)c - (channels - 1) / 2.0) * 13;
+                const double y = middle + ((double)c - (channels - 1) / 2.0) * 13 * down;
                 canvas.Dot(x, y, 3.2 + 1.3 * part, sixel::VioletRamp, 0.3 + 0.5 * part + 0.2 * wave);
                 if (wave > 0.2)
                     canvas.Dot(x, y, 1.5, sixel::LightRamp, wave);
@@ -1626,7 +1791,6 @@ private:
         lines.push_back(Caption(most, where));
     }
 
-    static constexpr size_t Columns = 60;
 
     template <typename... Args>
     static std::string Format(const char* format, Args... args)
@@ -1652,7 +1816,7 @@ private:
     }
 
     // Current and best ESR, then the curve of all epochs (log scale: lower = better)
-    static void Curve(std::vector<std::string>& lines, const Width& width, const char* name, const char* color)
+    void Curve(std::vector<std::string>& lines, const Width& width, const char* name, const char* color) const
     {
         if (!width.active)
             return;
@@ -1668,7 +1832,7 @@ private:
             line += Format("   best %.5f at epoch %zu", width.best, width.bestEpoch);
         lines.push_back(line);
 
-        const size_t count = width.history.size(), columns = std::min(count, Columns);
+        const size_t count = width.history.size(), columns = std::min<size_t>(count, wide - 14);
         std::vector<double> values;
         for (size_t c = 0; c < columns; c++)
         {
@@ -1721,9 +1885,9 @@ private:
                 }
             };
 
-        constexpr int Rows = 6, High = 2 * Rows, Wide = (int)Columns + 12, Length = 22;
-        char pixels[High][Wide];
-        std::fill(&pixels[0][0], &pixels[0][0] + High * Wide, '.');
+        constexpr int Rows = 6, High = 2 * Rows, Length = 22;
+        const int Wide = wide - 2;
+        std::vector<std::string> pixels(High, std::string(Wide, '.'));
         for (int row = 0; row < High; row++)
             for (int column = 0; column < Wide; column++)
                 if (((column + (int)(flown / 4)) * 7 + row * 29) % 131 == 0)    // stars scrolling slowly backwards
@@ -1763,12 +1927,15 @@ private:
     }
 
     static constexpr int Views = 5;
-    State last;
+    State last, next;     // the one on screen, and the one training hands over (under handing)
+    std::mutex handing;
     std::recursive_mutex mutex;
     std::thread painter;
     std::atomic<bool> running{ false };
     std::atomic<char> pending{ 0 };
-    bool dirty = false, closing = false;
+    std::atomic<bool> dirty{ false };
+    bool closing = false;
+    std::vector<std::string> lines;
     std::chrono::steady_clock::time_point opened{};
     std::vector<std::string> frozen;
     size_t bestSeen[2] = {};
@@ -1791,6 +1958,9 @@ private:
     std::vector<float> previous, older;
     float changeScale = 0, changedMost = 0;
     std::chrono::steady_clock::time_point painted{};
+    std::chrono::steady_clock::duration cost{};    // of the last drawing
+    std::chrono::steady_clock::time_point sampled{};
+    std::vector<double> speeds;    // one per second, the last ones
     std::chrono::steady_clock::time_point moved = std::chrono::steady_clock::now();
     double flown = 0, clock = 0;
     bool active = false, keys = false;
