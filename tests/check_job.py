@@ -76,8 +76,15 @@ def make_job(folder: Path) -> dict:
                               "spectral_weight": 0.0005}}}
 
 
-def run(exe, *args, timeout=120):
-    return subprocess.run([exe, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+def run(exe, *args, timeout=None):
+    """Training on a software driver is slow: with the Mesa of Ubuntu 22.04, minutes instead of seconds."""
+    timeout = timeout or (600 if args[:1] == ("train",) else 120)
+    try:
+        return subprocess.run([exe, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        progress = Path(args[1], "progress.json") if len(args) > 1 else Path()
+        raise SystemExit(f"{' '.join(map(str, args))}: not finished after {timeout} s\n{(error.stdout or b'')[-1000:]!r}\n"
+                         + (progress.read_text("utf-8")[-1000:] if progress.is_file() else "no progress.json"))
 
 
 def watch(exe, folder, view=0, until=b"it/s", size="", images="0") -> str:
