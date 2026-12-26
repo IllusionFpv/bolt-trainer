@@ -134,6 +134,7 @@ public:
         std::function<std::vector<float>(const std::vector<float>& weights, const std::vector<float>& input)> play;
         // hidden = output of the first hidden layer of the hypernetwork
         std::function<void(const std::vector<double>& values, std::vector<float>& weights, std::vector<float>& hidden)> read;
+        bool levelKnown = true;    // false: the output of play has the right shape but not its volume
         // updates the copy of the weights that the drawing reads (called by the training thread)
         std::function<void()> sync;
     };
@@ -304,7 +305,7 @@ private:
             else if (c == 'i' || c == 'I')
                 details = !details, opened = std::chrono::steady_clock::now(), changed = true;
             else if ((c == 'v' || c == 'V') && net.read)
-                view = details ? view : (view + 1) % Views, details = false, changed = true;
+                view = details ? view : (view + 1) % Tabs(), details = false, changed = true;
             else if (view >= 3 && !net.knobs.empty() && c >= Up)
             {
                 // in the sound view the controls are in a row: the arrows are swapped
@@ -328,6 +329,7 @@ private:
     std::string Compose(const State& state)
     {
         painted = std::chrono::steady_clock::now();
+        view = std::min(view, Tabs() - 1);
         for (int side = 0; side < 2; side++)
         {
             const size_t epoch = (side ? full : lite).bestEpoch;
@@ -384,10 +386,13 @@ private:
     static constexpr size_t TopRows = 4;
     static constexpr double Opening = 0.3;    // seconds to open the info
 
+    // How many views there are: a static model has no hypernetwork, a network of another shape only its progress
+    int Tabs() const { return !net.read ? 1 : net.knobs.empty() ? Views - 1 : Views; }
+
     // Rows between header and keys, the same for all views: those of the net view (with characters, those of the map)
     size_t Body() const
     {
-        const size_t body = std::min<size_t>(net.knobs.size(), 8) + 15;
+        const size_t body = (net.knobs.empty() ? 3 : std::min<size_t>(net.knobs.size(), 8)) + 15;
         return graphics ? body : std::max<size_t>(body, 24);
     }
 
@@ -407,9 +412,9 @@ private:
     // The header of all the views: the tabs, the two bars, speed, time and ESR
     void Top(std::vector<std::string>& lines, const State& state)
     {
-        static const char* names[Views] = { "progress", "weights", "map", "knobs", "net" };
+        const char* names[Views] = { "progress", "weights", "map", net.knobs.empty() ? "sound" : "knobs", "net" };
         std::string tabs = std::string("\x1b[1m") + "Bolt" + Plain + "  ";
-        for (int i = 0; i < (net.read ? Views : 1); i++)
+        for (int i = 0; i < Tabs(); i++)
             tabs += !details && i == view ? std::string("\x1b[7m ") + names[i] + " " + Plain : std::string(Grey) + " " + names[i] + " " + Plain;
         tabs += std::string("  ") + (details ? "\x1b[7m (i) \x1b[0m" : "(i)");
         lines.push_back(tabs);
@@ -494,7 +499,7 @@ private:
         if (net.read)
             help += "   [v] view";
         help += "   [i] info";
-        if (view >= 3 && !details)
+        if (view >= 3 && !details && !net.knobs.empty())
             help += view == 3 && graphics ? "   [←→] knob  [↑↓] turn" : "   [↑↓] knob  [←→] turn";
         lines.push_back(keys ? help : "");
     }
@@ -1128,7 +1133,7 @@ private:
         lines.push_back("");
         if (net.knobs.empty())
         {
-            lines.push_back("Static model: there are no knobs.");
+            Waveform(lines);    // a static model
             return;
         }
         const size_t shown = std::min<size_t>(net.knobs.size(), 8), first = selected < shown ? 0 : selected + 1 - shown;
@@ -1420,7 +1425,8 @@ private:
                 waveScale = std::max(waveScale, std::fabs(v));
         }
 
-        const std::string numbers = Format("volume %+.1f dB   distortion %.1f%%", waveGain, waveDistortion);
+        const std::string numbers = (net.levelKnown ? Format("volume %+.1f dB   ", waveGain) : std::string())
+            + Format("distortion %.1f%%", waveDistortion);
         const std::string legend = std::string(Grey) + "input ┄┄" + Plain + "  " + Blue + "output ──" + Plain;
         if (graphics)
         {

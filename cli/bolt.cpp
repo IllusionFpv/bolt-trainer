@@ -113,19 +113,32 @@ void Picture(pnam::Screen& screen, pnam::Job& job)
         net.layers.clear(), net.dilations.clear();
         return;    // a network of another shape: no views
     }
-    net.generated = branch.Positions();
     // input and output of the data have different full scales (dBu): bring them to the same volts
     double volts = 1;
     if (job.metadata.contains("input_level_dbu") && job.metadata.contains("output_level_dbu")
         && job.metadata["input_level_dbu"].is_number() && job.metadata["output_level_dbu"].is_number())
         volts = std::pow(10.0, (job.metadata["output_level_dbu"].get<double>() - job.metadata["input_level_dbu"].get<double>()) / 20);
-    net.play = [channels, scale = job.headScale[side], volts](const std::vector<float>& weights, const std::vector<float>& input)
+    // static: the network learns the capture at another level (read at every drawing: bolt watch finds it in progress.json)
+    net.play = [channels, scale = job.headScale[side], volts, &job](const std::vector<float>& weights, const std::vector<float>& input)
         {
             std::vector<float> out = pnam::Wave(weights, (int)channels, scale, input);
             for (float& v : out)
-                v = (float)(v * volts);
+                v = (float)(v * volts / job.normalization);
             return out;
         };
+
+    const auto own = std::make_shared<pnam::Branch>(branch);    // drawing runs on another thread
+    net.sync = [own, &branch] { own->params = branch.params; };
+    if (job.isStatic)
+    {
+        net.read = [own](const std::vector<double>&, std::vector<float>& weights, std::vector<float>& hidden)
+            {
+                weights = own->params[0];
+                hidden.clear();
+            };
+        return;
+    }
+    net.generated = branch.Positions();
 
     const pnam::Json specs = job.payload.at("config").at("params");
     for (const pnam::Json& spec : specs)
@@ -144,8 +157,6 @@ void Picture(pnam::Screen& screen, pnam::Job& job)
         knob.value = knob.nominal;
         net.knobs.push_back(knob);
     }
-    const auto own = std::make_shared<pnam::Branch>(branch);    // drawing runs on another thread
-    net.sync = [own, &branch] { own->params = branch.params; };
     net.read = [own, specs](const std::vector<double>& values, std::vector<float>& weights, std::vector<float>& hidden)
         {
             pnam::Json named = pnam::Json::object();
@@ -540,7 +551,7 @@ public:
             screen.full.best = best[1].esr, screen.full.bestEpoch = (size_t)best[1].epoch;
             screen.lite.best = best[0].esr, screen.lite.bestEpoch = (size_t)best[0].epoch;
         }
-        if (screen && !job.isStatic)
+        if (screen)
         {
             Picture(screen, job);
             screen.Snapshot();
@@ -559,6 +570,8 @@ public:
                 return true;
             };
 
+        if (job.isStatic)
+            control.Write({ { "normalization", job.normalization } });    // bolt watch cannot measure the capture
         while (epoch < epochs)
         {
             std::mt19937 rand(job.seed + (uint32_t)epoch * 1009);
@@ -821,8 +834,8 @@ void Watch(const pnam::fs::path& dir)
     }
     pnam::Screen screen;
     pnam::Require((bool)screen, "watching needs a terminal");
-    if (!job.isStatic)
-        Picture(screen, job);
+    Picture(screen, job);
+    screen.net.levelKnown = !job.isStatic;    // the WAVs are not read here: the level is in progress.json
     screen.full.active = job.active[1];
     screen.lite.active = job.active[0];
     Describe(screen, job, dir, "?");
@@ -871,8 +884,7 @@ void Watch(const pnam::fs::path& dir)
                     in.Floats(best.chunk);
                 }
                 loaded = written;
-                if (!job.isStatic)
-                    screen.Snapshot();
+                screen.Snapshot();
             }
             catch (const std::exception&)
             {
@@ -902,6 +914,12 @@ void Watch(const pnam::fs::path& dir)
             const auto touched = pnam::fs::last_write_time(progressPath, error);
             const auto quiet = error ? 0 : std::chrono::duration_cast<std::chrono::seconds>(pnam::fs::file_time_type::clock::now()
                 - touched).count();
+            if (const double level = number("normalization"); job.isStatic && level > 0 && (level != job.normalization || !screen.net.levelKnown))
+            {
+                job.normalization = level;
+                screen.net.levelKnown = true;
+                screen.Snapshot();
+            }
             view.note = status == "completed" ? "FINISHED" : status == "paused" ? "PAUSED (run it again to resume)"
                 : status == "stopped" ? "STOPPED" : status == "failed" ? "ERROR: " + p.value("error", "") : quiet > 30 ? "nothing written for " + std::to_string(quiet) + " s: is Bolt closed?" : "";
             view.paused = !view.note.empty();

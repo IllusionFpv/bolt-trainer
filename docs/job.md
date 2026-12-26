@@ -173,6 +173,7 @@ comparisons, `"initial_weights": "weights.f32"` (optional) takes them from a fil
 
 - `status`: `running`, `paused`, `stopped`, `completed` or **`failed`**, with `error` (for ParaNAM jobs too).
 - `global_step` is here, and there is no `resume-0.json`.
+- `normalization` (static models only): how much the capture was scaled for the training. The `.nam` already has its level back.
 
 **Pause and stop** are immediate: the half-done epoch is dropped. To stop at the end of an epoch, wait for `completed_epoch`
 before writing the command.

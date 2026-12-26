@@ -73,14 +73,14 @@ def run(exe, *args, timeout=120):
     return subprocess.run([exe, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
-def watch(exe, folder) -> str:
+def watch(exe, folder, view=0, until=b"it/s") -> str:
     """The start of what bolt watch draws (it runs until it is closed)."""
     p = subprocess.Popen([exe, "watch", str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         env={**os.environ, "PNAM_SCREEN": "1", "PNAM_SIXEL": "0", "PNAM_VIEW": "0"})
+                         env={**os.environ, "PNAM_SCREEN": "1", "PNAM_SIXEL": "0", "PNAM_VIEW": str(view)})
     timer = threading.Timer(20, p.kill)
     timer.start()
     text = b""
-    while b"it/s" not in text and (more := p.stdout.read1(4096)):
+    while until not in text and (more := p.stdout.read1(4096)):
         text += more
     timer.cancel()
     p.kill()
@@ -441,6 +441,10 @@ def static(exe, test, folder: Path) -> None:
         test(f"static: {name}", r.returncode == 3 and all(w in " ".join(json.loads(r.stdout)["problems"]) for w in words), r.stdout + r.stderr)
     file.write_text(json.dumps(good), "utf-8")
     test("static: watch", "it/s" in watch(exe, folder))
+    for view, words in ((1, "WEIGHTS Full"), (2, "WEIGHTS Full"), (3, "distortion"), (4, "distortion")):    # 4: there is no net view
+        text = watch(exe, folder, view, words.encode())
+        test(f"static: watch, view {view}", words in text and " sound " in text and " net " not in text, text[-600:])
+    test("static: watch, volume not known yet", "volume" not in watch(exe, folder, 3, b"distortion"))
 
     first = model(good)
     children = [s["model"] for s in first["config"]["submodels"]] if "config" in first else []
@@ -792,6 +796,7 @@ def training(exe) -> Tests:
         csv_file = folder / "e.csv"
         run(exe, "eval", model, folder, "--csv", csv_file)
         esr = float(next(csv.DictReader(io.StringIO(csv_file.read_text("utf-8"))))["esr"])
+        test("static: watch, volume", "volume" in watch(exe, folder, 3, b"distortion"))
         test("static: the level of the capture is back", 0 < esr < 1.5, esr)
         job["training"]["epochs"] = 3
         r, p = train()

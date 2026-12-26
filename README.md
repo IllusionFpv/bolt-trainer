@@ -77,6 +77,8 @@ elsewhere. It does not need the WAVs. Drawing runs on its own thread, so trainin
 | `knobs` | a 220 Hz sine through the model as it is now, with volume and distortion: turn the knobs and see what changes |
 | `net` | the hypernetwork: from the knobs to the weights, and how much each layer moves |
 
+A static model has no knobs and no hypernetwork: `knobs` becomes `sound`, the same sine without knobs, and `net` is not there.
+
 | `weights` | `map` |
 |---|---|
 | ![The weights view](docs/images/weights.gif) | ![The map view](docs/images/map.gif) |
