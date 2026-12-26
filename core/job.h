@@ -428,6 +428,60 @@ inline void LoadStaticBranch(Job& job, size_t side, const Json& weights)
     job.branches[side].params = { std::move(flat) };
 }
 
+// True if an "activation" in there (a name, an object, or a list per layer) is not LeakyReLU. The hypernetwork has its own
+inline bool OtherActivation(const Json& config)
+{
+    auto other = [](const Json& value)
+        {
+            const Json name = value.is_object() ? value.value("type", value.value("name", Json())) : value;
+            return !name.is_null() && name != "LeakyReLU";
+        };
+    if (config.is_object())
+    {
+        for (const auto& [key, value] : config.items())
+        {
+            if (key == "hypernet")
+                continue;
+            if (key == "activation" ? (value.is_array() ? std::any_of(value.begin(), value.end(), other) : other(value)) : OtherActivation(value))
+                return true;
+        }
+        return false;
+    }
+    return config.is_array() && std::any_of(config.begin(), config.end(), [](const Json& item) { return item.is_structured() && OtherActivation(item); });
+}
+
+// The settings of ParaNAM Trainer that change the training and Bolt does not have: refused, never left out in silence. They
+// are looked for both among the settings and where ParaNAM Trainer writes the value its engines read
+inline void RefuseUnsupported(const Json& spec, const Json& payload)
+{
+    const Json& learning = spec.at("learning");
+    const Json& model = spec.at("model");
+    const Json& options = spec.at("preferences").at("advanced_training");
+    const Json loss = model.value("loss", Json::object()), trainer = learning.value("trainer", Json::object());
+    const Json net = model.value("net", Json::object()).value("config", Json::object());
+    auto on = [](const Json& from, const char* key) { return from.contains(key) && from[key].is_boolean() && from[key].get<bool>(); };
+    auto off = [](const Json& from, const char* key) { return from.contains(key) && from[key].is_boolean() && !from[key].get<bool>(); };
+    auto number = [](const Json& from, const char* key, double otherwise) { return from.contains(key) && from[key].is_number() ? from[key].get<double>() : otherwise; };
+
+    std::vector<std::string> found;
+    auto refuse = [&](bool wanted, const char* what) { if (wanted) found.push_back(what); };
+    refuse((options.contains("a2_activation") && options["a2_activation"] != "LeakyReLU") || OtherActivation(net)
+        || OtherActivation(payload.value("config", Json::object())), "a2_activation (only LeakyReLU)");
+    refuse(number(options, "trainable_ir_taps", 0) != 0 || number(net, "trainable_ir_taps", 0) != 0, "trainable_ir_taps");
+    refuse(options.value("branch_loss_reduction", "sum") != "sum" || loss.value("training_recipe", "a2") == "legacy", "branch_loss_reduction (only sum)");
+    refuse(on(options, "check_nonfinite_gradients") || on(model, "check_nonfinite_gradients"), "check_nonfinite_gradients");
+    refuse(on(options, "deterministic_training") || on(trainer, "deterministic"), "deterministic_training");
+    if (number(loss, "mrstft_weight", 0) != 0)    // without the MRSTFT these two mean nothing
+    {
+        refuse(number(options, "mrstft_floor_dbfs", -300) > -300 || number(loss, "mrstft_floor_dbfs", -300) > -300, "mrstft_floor_dbfs");
+        refuse(off(options, "mrstft_spectral_convergence") || off(loss, "mrstft_spectral_convergence"), "mrstft_spectral_convergence off");
+    }
+    std::string all;
+    for (const std::string& name : found)
+        all += (all.empty() ? "" : ", ") + name;
+    Require(found.empty(), all);
+}
+
 // How much of the captures to load: nothing (only their number, the WAVs may even be gone), a check of the files, all of it
 enum class Samples { None, Check, All };
 
@@ -446,6 +500,8 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     job.isStatic = payload.at("architecture") == "SlimmableContainer";
     Require(job.isStatic || (payload.at("architecture") == "ParametricSlimmableContainer" && tmpl.at("layout").empty()),
         "only HyperA2 and static A2");
+    if (samples != Samples::None)    // bolt watch only looks: it may be a training of ParaNAM Trainer itself
+        RefuseUnsupported(spec, payload);
     job.waveform = learning.value("waveform_loss", "mse");
     Require(job.waveform == "mse" || job.waveform == "dual_file_esr", "waveform_loss " + job.waveform + " (only mse and dual_file_esr)");
     job.preEmphasis = learning.value("dual_pre_emphasis", 0.85);

@@ -497,6 +497,65 @@ def static(exe, test, folder: Path) -> None:
         test(f"static: {name} refused", r.returncode == 1 and "A2" in r.stderr, r.stderr)
 
 
+# Settings of a ParaNAM Trainer job that Bolt must refuse: where they are written, the value, the word in the message
+REFUSED = [
+    ("preferences.advanced_training.a2_activation", "Fasttanh", "a2_activation"),
+    ("model.net.config.activation", "Fasttanh", "a2_activation"),
+    ("template.config.submodels", [{"model": {"config": {"layers": [{"activation": [{"type": "Fasttanh"}]}]}}}], "a2_activation"),
+    ("preferences.advanced_training.trainable_ir_taps", 512, "trainable_ir_taps"),
+    ("model.net.config.trainable_ir_taps", 512, "trainable_ir_taps"),
+    ("preferences.advanced_training.branch_loss_reduction", "mean", "branch_loss_reduction"),
+    ("model.loss.training_recipe", "legacy", "branch_loss_reduction"),
+    ("preferences.advanced_training.check_nonfinite_gradients", True, "check_nonfinite_gradients"),
+    ("model.check_nonfinite_gradients", True, "check_nonfinite_gradients"),
+    ("preferences.advanced_training.deterministic_training", True, "deterministic_training"),
+    ("learning.trainer.deterministic", True, "deterministic_training"),
+    ("preferences.advanced_training.mrstft_floor_dbfs", -80.0, "mrstft_floor_dbfs"),
+    ("model.loss.mrstft_floor_dbfs", -80.0, "mrstft_floor_dbfs"),
+    ("preferences.advanced_training.mrstft_spectral_convergence", False, "mrstft_spectral_convergence"),
+    ("model.loss.mrstft_spectral_convergence", False, "mrstft_spectral_convergence"),
+    ("preferences.advanced_training.optimizer", "AdamW", "only Adam"),
+    ("learning.snr_weighted_loss_normalization", True, "snr_weighted_loss_normalization"),
+]
+
+
+def refusing(exe, test, folder: Path) -> None:
+    """Nothing is left out in silence. The job has no network: what matters is what check says first."""
+    folder.mkdir()
+    good = {"learning": {"trainer": {"deterministic": False}, "waveform_loss": "mse"},
+            "model": {"loss": {"mrstft_weight": 0.0005, "training_recipe": "a2"}, "check_nonfinite_gradients": False,
+                      "net": {"config": {"activation": "LeakyReLU", "hypernet": {"activation": "ReLU"}}}},
+            "preferences": {"advanced_training": {"a2_activation": "LeakyReLU", "trainable_ir_taps": 0, "branch_loss_reduction": "sum",
+                                                  "check_nonfinite_gradients": False, "deterministic_training": False,
+                                                  "mrstft_floor_dbfs": -300.0, "mrstft_spectral_convergence": True}},
+            "template": {"architecture": "ParametricSlimmableContainer", "config": {"submodels": [
+                {"model": {"config": {"layers": [{"activation": [{"type": "LeakyReLU", "negative_slope": 0.01}, "LeakyReLU"]}]}}}]}}}
+
+    def said(changes):
+        job = copy.deepcopy(good)
+        for path, value in changes:
+            *parents, last = path.split(".")
+            at = job
+            for key in parents:
+                at = at[key]
+            at[last] = value
+        (folder / "fast-cpu-template.json").write_text(json.dumps({"model": job.pop("template"), "layout": [], "shapes": []}), "utf-8")
+        (folder / "spec.json").write_text(json.dumps(job), "utf-8")
+        r = run(exe, "check", folder)
+        return r.returncode, r.stdout + r.stderr
+
+    words = {word for _, _, word in REFUSED}
+    code, text = said([])
+    test("ParaNAM job: the defaults are not refused", code != 0 and not any(w in text for w in words), text)
+    for path, value, word in REFUSED:
+        code, text = said([(path, value)])
+        test(f"ParaNAM job: {path} = {value} refused", code == 3 and "not supported" in text and word in text, text)
+    code, text = said([REFUSED[0][:2], REFUSED[3][:2]])
+    test("ParaNAM job: all of them in one go", "a2_activation" in text and "trainable_ir_taps" in text, text)
+    code, text = said([("model.loss.mrstft_weight", 0), REFUSED[11][:2]])
+    test("ParaNAM job: the floor does not matter without the MRSTFT", "mrstft_floor_dbfs" not in text, text)
+
+
 def reading(exe, templates) -> Tests:
     test = Tests()
     with tempfile.TemporaryDirectory() as tmp:
@@ -562,6 +621,7 @@ def reading(exe, templates) -> Tests:
 
         evaluating(exe, test, Path(tmp) / "eval")
         static(exe, test, Path(tmp) / "static")
+        refusing(exe, test, Path(tmp) / "refused")
 
         for path in templates:
             source = json.loads(Path(path).read_text("utf-8"))
