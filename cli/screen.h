@@ -1330,22 +1330,30 @@ private:
             for (int y = std::min(a, c); y <= std::max(a, c); y++)
                 canvas.Glow(x, y, sixel::AmberRamp, 0.45);
         }
-        for (int x = 2; x < Wide - 2; x++)
-            if ((x / 9) % 2 == 0)
-                canvas.Dot(x, row(read(waveIn, sample(x))), 0.8, sixel::LightRamp, 0.45);
-        double last = row(read(waveOut, sample(2)));
-        for (int x = 2; x < Wide - 2; x++)
+        // a wave without gaps, also where it is steep; returns the height of its last point
+        auto trace = [&](const std::vector<float>& wave, auto dot)
         {
-            const double now = row(read(waveOut, sample(x)));
-            const int steps = (int)std::fabs(now - last) + 1;
-            for (int i = 1; i <= steps; i++)
+            double last = row(read(wave, sample(2)));
+            for (int x = 2; x < Wide - 2; x++)
             {
-                const double y = last + (now - last) * i / steps, xx = x - 1 + (double)i / steps;
-                canvas.Dot(xx, y, 3.6, sixel::BlueRamp, 0.22);    // the halo
-                canvas.Dot(xx, y, 1.3, sixel::BlueRamp, 1.0);
+                const double now = row(read(wave, sample(x)));
+                const int steps = (int)std::fabs(now - last) + 1;
+                for (int i = 1; i <= steps; i++)
+                    dot(x - 1 + (double)i / steps, last + (now - last) * i / steps);
+                last = now;
             }
-            last = now;
-        }
+            return last;
+        };
+        trace(waveIn, [&](double x, double y)    // thin and dim; the core is solid, or it would break over the amber
+        {
+            canvas.Dot(x, y, 0.8, sixel::LightRamp, 0.35);
+            canvas.Rect((int)std::lround(x), (int)std::lround(y), 1, 1, sixel::Ramp(sixel::LightRamp, 0.35));
+        });
+        const double last = trace(waveOut, [&](double x, double y)
+        {
+            canvas.Dot(x, y, 3.6, sixel::BlueRamp, 0.22);    // the halo
+            canvas.Dot(x, y, 1.3, sixel::BlueRamp, 1.0);
+        });
         canvas.Ball(Wide - 3, last, 4, sixel::BlueRamp, 1.0);
 
         // the curve: input across, output up
@@ -1377,7 +1385,7 @@ private:
             lines.push_back(gap);
     }
 
-    // A sine through the model with the controls as they are: three periods of input (dashed) and of output
+    // A sine through the model with the controls as they are: three periods of input (thin; dots with characters) and of output
     void Waveform(std::vector<std::string>& lines)
     {
         constexpr int Period = 218, Shown = 3 * Period, Settle = 6346;    // 220 Hz; the network settles first
@@ -1427,7 +1435,7 @@ private:
 
         const std::string numbers = (net.levelKnown ? Format("volume %+.1f dB   ", waveGain) : std::string())
             + Format("distortion %.1f%%", waveDistortion);
-        const std::string legend = std::string(Grey) + "input ┄┄" + Plain + "  " + Blue + "output ──" + Plain;
+        const std::string legend = std::string(Grey) + (graphics ? "input ──" : "input ··") + Plain + "  " + Blue + (graphics ? "output ━━" : "output ██") + Plain;
         if (graphics)
         {
             lines.push_back(legend + "  " + Amber + "difference" + Plain + "   " + numbers);
