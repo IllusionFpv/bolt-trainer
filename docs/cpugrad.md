@@ -33,6 +33,15 @@ git submodule update --init --recursive
 5. Try it on a real GPU, in 32 and 16 bit: speed and a short training. The CI has only a software Vulkan, so it says nothing about
    speed or about real drivers.
 6. All good: `git push origin pnam-dev:pnam` (a fast-forward), then merge the pull request in Bolt.
+7. Tag the commit `pnam` is now at, and push the tag. Whoever pins it (ParaNAM Trainer too) can then count on it, whatever happens to
+   the branch:
+
+   ```
+   git tag -a pnam-v0.0.2 -m "cpugrad main up to <commit> (<date>), plus <what is ours>" pnam
+   git push origin refs/tags/pnam-v0.0.2
+   ```
+
+   The last number goes up for Mike's updates and fixes, the middle one when something of ours changes. Never move or delete a tag.
 
 ## What to look at in a merge
 
