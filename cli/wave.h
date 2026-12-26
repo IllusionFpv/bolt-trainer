@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The A2's output computed on the CPU, from the weights in .nam order: only used to draw it on the screen (a few
-// thousand samples, without touching the GPU).
+// The A2's output computed on the CPU, from the weights in .nam order: to draw it on the screen and for bolt eval, without
+// touching the GPU.
 #pragma once
 
 #include <cstddef>
@@ -13,16 +13,14 @@ namespace pnam
 inline constexpr int WaveKernels[23] = { 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6 };
 inline constexpr int WaveDilations[23] = { 1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239 };
 
-// Before x there is silence, and the network settles on it (with the biases, the response to zero is not zero), as on the GPU
-inline std::vector<float> Wave(const std::vector<float>& weights, int channels, float headScale, const std::vector<float>& signal)
+// The output for count samples, without the first warmup ones (they only fill the receptive field)
+inline std::vector<float> WaveAfter(const std::vector<float>& weights, int channels, float headScale, const float* x, size_t count,
+    size_t warmup)
 {
-    constexpr size_t Warmup = 6346;    // the receptive field
-    std::vector<float> x(Warmup, 0.0f);
-    x.insert(x.end(), signal.begin(), signal.end());
     using Rows = Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
     using Map = Eigen::Map<const Rows>;
-    const Eigen::Index n = (Eigen::Index)x.size(), c = channels;
-    const Eigen::Map<const Eigen::RowVectorXf> in(x.data(), n);
+    const Eigen::Index n = (Eigen::Index)count, c = channels;
+    const Eigen::Map<const Eigen::RowVectorXf> in(x, n);
     const float* w = weights.data();
 
     Eigen::MatrixXf state = Map(w, c, 1) * in, head = Eigen::MatrixXf::Zero(c, n), z(c, n);
@@ -59,9 +57,9 @@ inline std::vector<float> Wave(const std::vector<float>& weights, int channels, 
         state.colwise() += mixBias;
     }
 
-    std::vector<float> out(x.size());
+    std::vector<float> out(count - warmup);
     const float* bias = w + c * 16;
-    for (Eigen::Index t = 0; t < n; t++)
+    for (Eigen::Index t = (Eigen::Index)warmup; t < n; t++)
     {
         float sum = *bias;
         for (int k = 0; k < 16; k++)
@@ -70,9 +68,17 @@ inline std::vector<float> Wave(const std::vector<float>& weights, int channels, 
             if (at >= 0)
                 sum += Map(w, c, 16).col(k).dot(head.col(at));
         }
-        out[(size_t)t] = sum * headScale;
+        out[(size_t)t - warmup] = sum * headScale;
     }
-    out.erase(out.begin(), out.begin() + Warmup);
     return out;
+}
+
+// Before the signal there is silence, and the network settles on it (with the biases, the response to zero is not zero), as on the GPU
+inline std::vector<float> Wave(const std::vector<float>& weights, int channels, float headScale, const std::vector<float>& signal)
+{
+    constexpr size_t Warmup = 6346;    // the receptive field
+    std::vector<float> x(Warmup, 0.0f);
+    x.insert(x.end(), signal.begin(), signal.end());
+    return WaveAfter(weights, channels, headScale, x.data(), x.size(), Warmup);
 }
 }

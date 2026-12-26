@@ -155,7 +155,13 @@ longer be compared.
 | `bolt check JOB [--data DIR] [--json]` | can the job be trained? Lists **all** the reasons why not, without using the GPU |
 | `bolt watch JOB` | follows a training of another process |
 | `bolt bench [--gpus 1\|2] [--seconds N] [--json]` | how fast this card trains, in 32 and 16 bit: about 40 s, needs no job. `--seconds`: length of each of the six measurements (5) |
+| `bolt eval MODEL.pnam DATA [--csv FILE] [--size full\|lite] [--all] [--data DIR] [--threads N]` | how close a finished model is to each validation (`--all`: to the training captures too), on the processor. `DATA`: a `job.json` or ParaNAM Trainer's `data.json`, or their folder |
 | `bolt --version` | version of Bolt and of the job format |
+
+The CSV of `bolt eval` has one row per capture: `split`, `i`, `file`, the controls, `mute`, level of the model and of the capture
+(`out_dbfs`, `target_dbfs`), `esr`, `level_diff_db`, and the ESR by band in Hz (`esr_0_200`, `esr_200_2000`, `esr_2000_8000`,
+`esr_8000_top`). Silent captures only have the levels. Before the evaluated stretch there is silence, so the ESR differs a
+little from the one shown while training, which leaves out the first 6,346 samples.
 
 Exit codes: 0 finished, paused or stopped (`status` tells which), 1 error, 2 wrong command, 3 invalid or unsupported job.
 

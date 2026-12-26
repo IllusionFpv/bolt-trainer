@@ -7,6 +7,9 @@
 //       writes job.json for a folder of captures, or for a ParaNAM Trainer project or dataset (new_job.h)
 // bolt check JOB [--data DIR] [--json]    can the job be trained? All the problems found; does not use the GPU
 // bolt watch JOB                          follows a running training, also one of another process
+// bolt eval MODEL.pnam DATA [--csv FILE] [--size full|lite] [--all] [--data DIR] [--threads N]
+//       how close the model is to each validation (--all: to the training captures too). DATA is a job.json or ParaNAM's
+//       data.json, or their folder; does not use the GPU (eval.h)
 // bolt bench [--gpus 1|2] [--seconds N] [--json]    how fast this card trains: needs no job
 // bolt --version
 // Exit code: 0 finished, paused or stopped; 1 error; 2 wrong command; 3 invalid job.
@@ -32,6 +35,7 @@
 
 #include "bolt_job.h"
 #include "control.h"
+#include "eval.h"
 #include "export.h"
 #include "gpu_a2.h"
 #include "job.h"
@@ -951,6 +955,7 @@ int Usage()
                          "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]\n"
                          "       bolt check JOB [--data DIR] [--json]\n"
                          "       bolt watch JOB\n"
+                         "       bolt eval MODEL.pnam DATA [--csv FILE] [--size full|lite] [--all] [--data DIR] [--threads N]\n"
                          "       bolt bench [--gpus 1|2] [--seconds N] [--json]\n"
                          "       bolt --version\n");
     return 2;
@@ -1200,6 +1205,59 @@ int NewJob(const std::vector<std::string>& args)
     return 0;
 }
 
+int Eval(const std::vector<std::string>& args)
+{
+    pnam::EvalOptions options;
+    std::vector<std::string> paths;
+    for (size_t i = 0; i < args.size(); i++)
+    {
+        const std::string& option = args[i];
+        if (!option.starts_with("--"))
+        {
+            paths.push_back(option);
+            continue;
+        }
+        if (option == "--all")
+        {
+            options.all = true;
+            continue;
+        }
+        const bool known = option == "--csv" || option == "--size" || option == "--data" || option == "--threads";
+        if (!known || i + 1 == args.size())
+        {
+            std::fprintf(stderr, known ? "%s: missing value\n" : "unknown option: %s\n", option.c_str());
+            return Usage();
+        }
+        const std::string& value = args[++i];
+        const bool number = !value.empty() && value.size() < 4 && value.find_first_not_of("0123456789") == std::string::npos && std::stoi(value) > 0;
+        if ((option == "--size" && value != "full" && value != "lite") || (option == "--threads" && !number))
+        {
+            std::fprintf(stderr, "%s: invalid value \"%s\"\n", option.c_str(), value.c_str());
+            return Usage();
+        }
+        if (option == "--threads")
+            options.threads = std::stoul(value);
+        else if (option == "--size")
+            options.size = value;
+        else
+            (option == "--csv" ? options.csv : options.dataDir) = value;
+    }
+    if (paths.size() != 2)
+        return Usage();
+    options.model = paths[0];
+    options.data = paths[1];
+    try
+    {
+        return pnam::Evaluate(options);
+    }
+    catch (const std::exception& e)
+    {
+        std::fflush(stdout);
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+}
+
 int main(int argc, char** argv)
 {
     std::vector<std::string> args(argv + 1, argv + argc);
@@ -1211,6 +1269,8 @@ int main(int argc, char** argv)
         return 0;
     }
 
+    if (args[0] == "eval")
+        return Eval({ args.begin() + 1, args.end() });
     if (args[0] == "bench")
     {
         try

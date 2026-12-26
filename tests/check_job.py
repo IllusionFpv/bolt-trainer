@@ -10,6 +10,8 @@ the same controls and the same network must be equal, apart from the weights.
 
 import array
 import copy
+import csv
+import io
 import json
 import math
 import os
@@ -233,6 +235,81 @@ def check_weights(test, name, template):
         test(f"{name} weight count", pos == sub["weight_offset"] + sub["weight_count"])
 
 
+# What ParaNAM Trainer (PyTorch) finds for the model and the captures of evaluating(): out, target, ESR, difference in level, ESR by band
+EXPECTED = {
+    "full": [
+        [28.91, -18.85, 59812.5, 47.76, 281211, 38.2509, 50.9712, 68.026],
+        [29.36, -11.58, 12438, 40.94, 60020.4, 24.8268, 10.8727, 15.4293],
+        [29.06, -240, None, None, None, None, None, None],
+        [29.7, -13.61, 21426.4, 43.31, 95413.2, 14.1592, 15.8066, 21.6103],
+        [28.93, -18.47, 54978.5, 47.4, 254657, 72.1942, 30.1111, 45.098]],
+    "lite": [
+        [-5.64, -18.85, 22.3384, 13.21, 99.4708, 1.41316, 2.40464, 1.69874],
+        [2.62, -11.58, 27.6098, 14.2, 128.879, 1.11772, 1.28206, 1.00301],
+        [-5.25, -240, None, None, None, None, None, None],
+        [2.59, -13.61, 42.7977, 16.2, 185.5, 1.3404, 1.34663, 1.07184],
+        [1.4, -18.47, 98.5867, 19.87, 451.788, 1.29037, 1.81632, 1.69712]]}
+
+
+def evaluating(exe, test, folder: Path, keep=None) -> None:
+    """bolt eval: the numbers of PyTorch, from Bolt's job and from ParaNAM's data.json."""
+    job = make_job(folder)
+    job["data"]["train_range"] = [0.2, -0.3]
+    job["data"]["validation"].append({"file": "w.wav", "controls": {"Gain": 7.5, "Mode": "three"}, "delay": 3, "input_gain_db": -2, "output_scale": 0.5})
+    file = folder / "job.json"
+    file.write_text(json.dumps(job), "utf-8")
+    run(exe, "train", file, "--model", folder / "model.json")
+    rng = random.Random(3)
+    count = len(json.loads((folder / "model.json").read_text("utf-8"))["model"]["weights"])
+    (folder / "weights.f32").write_bytes(array.array("f", [rng.uniform(-0.3, 0.3) for _ in range(count)]).tobytes())
+    job["training"]["initial_weights"] = "weights.f32"
+    file.write_text(json.dumps(job), "utf-8")
+    run(exe, "train", file, "--model", folder / "model.json")
+    payload = json.loads((folder / "model.json").read_text("utf-8"))["model"]
+    model = folder / "test.pnam"
+    model.write_text(json.dumps(payload), "utf-8")
+
+    def row(item, split):
+        start, stop = item.get("range", job["data"].get(split + "_range", [None, None]))
+        return {"y_path": item["file"], "params": item["controls"], "start_seconds": start, "stop_seconds": stop, "ny": None, "delay": item.get("delay", 0),
+                "input_gain": item.get("input_gain_db", 0), "y_scale": item.get("output_scale", 1)}
+
+    data = folder / "data"
+    (data / "data.json").write_text(json.dumps({"type": "parametric", "allow_variable_validation_lengths": True, "common": {"x_path": "input.wav", "delay": 0, "require_input_pre_silence": None},
+                                                **{s: [row(i, s) for i in job["data"][s]] for s in ("train", "validation")}}), "utf-8")
+    (data / "learning.json").write_text(json.dumps({"synthetic_mute_train_indices": [2]}), "utf-8")
+
+    def table(size, source, *options):
+        r = run(exe, "eval", model, source, "--csv", folder / "eval.csv", "--size", size, *options)
+        return r, (folder / "eval.csv").read_bytes() if r.returncode == 0 else r.stderr.encode()
+
+    for size in ("full", "lite"):
+        r, text = table(size, folder, "--all")
+        test(f"eval {size}", r.returncode == 0, r.stderr)
+        test(f"eval {size}: same from data.json", table(size, data, "--all")[1] == text)
+        test(f"eval {size}: same with one thread", table(size, folder, "--all", "--threads", 1)[1] == text)
+        rows = list(csv.DictReader(io.StringIO(text.decode("utf-8"), newline="")))
+        test(f"eval {size}: captures", [(x["split"], x["i"], x["file"], x["Mode"], x["mute"]) for x in rows] == [
+            ("train", "0", "a.wav", "one", "False"), ("train", "1", "b.wav", "2", "False"), ("train", "2", "zero.wav", "one", "True"),
+            ("validation", "0", "v.wav", "two", "False"), ("validation", "1", "w.wav", "three", "False")], rows)
+        test(f"eval {size}: progress", len(re.findall(r"^(?:train|validation) +\d+ esr=", r.stdout, re.M)) == 5, r.stdout)
+        for x, expected in zip(rows, EXPECTED.get(size, [])):
+            values = [float(v) if v else None for v in list(x.values())[6:]]
+            close = [a == b if a is None or b is None else abs(a - b) <= (0.011 if i in (0, 1, 3) else 1e-3 * abs(b))
+                     for i, (a, b) in enumerate(zip(values, expected))]
+            test(f"eval {size}: {x['file']} like PyTorch", len(values) == len(expected) and all(close), (values, expected))
+    r, text = table("full", folder)
+    test("eval: only the validations", text.count(b"\r\n") == 3 and b"train" not in text, text)
+    one = copy.deepcopy(payload)
+    one["config"]["submodels"] = one["config"]["submodels"][:1]
+    model.write_text(json.dumps(one), "utf-8")
+    r, text = table("full", folder)
+    test("eval: network not in the model", r.returncode == 1 and b"no full network" in text, text)
+    test("eval: not a .pnam", run(exe, "eval", data / "a.wav", folder).returncode == 1)
+    test("eval: wrong command", run(exe, "eval", model).returncode == 2 and run(exe, "eval", model, folder, "--size", "half").returncode == 2)
+    model.write_text(json.dumps(payload), "utf-8")
+
+
 def reading(exe, templates) -> Tests:
     test = Tests()
     with tempfile.TemporaryDirectory() as tmp:
@@ -285,6 +362,8 @@ def reading(exe, templates) -> Tests:
         given = copy.deepcopy(good)
         given["training"]["initial_weights"] = "weights.f32"
         test("initial weights from a file", model(given)["model"]["weights"] == list(values))
+
+        evaluating(exe, test, Path(tmp) / "eval")
 
         for path in templates:
             source = json.loads(Path(path).read_text("utf-8"))
