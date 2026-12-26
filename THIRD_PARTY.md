@@ -10,4 +10,10 @@ Bolt is distributed under the GPL-3.0 (`LICENSE`). It uses or derives from:
 | [neural-amp-modeler-parametric](https://github.com/phillipmself/neural-amp-modeler-parametric) by phillipmself | parametric NAMs and HyperA2 | MIT |
 | [ParaNAM Trainer](https://github.com/DLC86/paranam-trainer) by DLC86 | `.pnam` format, training and initial weight rules, jobs that Bolt can still read | MIT |
 
+Ideas used here, without their code:
+
+- [ParametricNAM-Capture](https://github.com/Faverooo/ParametricNAM-Capture) by Faverooo: the Dual File ESR loss.
+- [auraloss](https://github.com/csteinmetz1/auraloss) by Christian J. Steinmetz and Joshua D. Reiss: the multi-resolution
+  spectral loss (MRSTFT), computed here by cpugrad.
+
 The dependencies of cpugrad (NeuralAudio and its own) have their licenses in their folders.
