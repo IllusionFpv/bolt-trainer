@@ -156,12 +156,18 @@ longer be compared.
 | `bolt watch JOB` | follows a training of another process |
 | `bolt bench [--gpus 1\|2] [--seconds N] [--json]` | how fast this card trains, in 32 and 16 bit: about 40 s, needs no job. `--seconds`: length of each of the six measurements (5) |
 | `bolt eval MODEL.pnam DATA [--csv FILE] [--size full\|lite] [--all] [--data DIR] [--threads N]` | how close a finished model is to each validation (`--all`: to the training captures too), on the processor. `DATA`: a `job.json` or ParaNAM Trainer's `data.json`, or their folder |
+| `bolt stability MODEL.pnam [--input WAV] [--json FILE] [--threads N]` | does the model blow up on signals it was not trained on? On the processor. `--input`: also tries two seconds of the training input, 6 dB louder |
 | `bolt --version` | version of Bolt and of the job format |
 
 The CSV of `bolt eval` has one row per capture: `split`, `i`, `file`, the controls, `mute`, level of the model and of the capture
 (`out_dbfs`, `target_dbfs`), `esr`, `level_diff_db`, and the ESR by band in Hz (`esr_0_200`, `esr_200_2000`, `esr_2000_8000`,
 `esr_8000_top`). Silent captures only have the levels. Before the evaluated stretch there is silence, so the ESR differs a
 little from the one shown while training, which leaves out the first 6,346 samples.
+
+`bolt stability` tries the default controls, their corners (at most 64) and 40 random positions with the loudness test signal,
+white noise, sweeps and a burst after silence, and measures the highest output of the Full. Training targets stay below 1: above 2,
+or not finite, the model is unstable. The exit code is 0 in both cases; the answer is in the last line and in the JSON (`stable`,
+`peak`, `input`, `controls`, and the peaks of every position).
 
 Exit codes: 0 finished, paused or stopped (`status` tells which), 1 error, 2 wrong command, 3 invalid or unsupported job.
 

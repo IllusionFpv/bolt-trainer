@@ -12,6 +12,7 @@ bolt new FOLDER                         # writes the job for a folder of capture
 bolt train JOB [--data WAV_FOLDER] [--epochs 100] [--gpus 2]
 bolt check JOB [--json]                 # can it be trained? all the problems found, without a GPU
 bolt eval MODEL.pnam JOB [--csv FILE]   # how close is a finished model to each capture? without a GPU
+bolt stability MODEL.pnam               # does it blow up on loud or unusual signals? without a GPU
 bolt watch JOB                          # follows a training of another process
 bolt bench [--gpus 2] [--json]          # how fast is this card? needs no captures
 ```
@@ -104,7 +105,7 @@ You need the Vulkan SDK. After cloning: `git submodule update --init --recursive
 
 ## How it is made
 
-- `cli/bolt.cpp`: commands and training loop. `cli/eval.h`: `bolt eval`. `cli/screen.h`, `wave.h`, `sixel.h`: the screen in the terminal.
+- `cli/bolt.cpp`: commands and training loop. `cli/eval.h`: `bolt eval`. `cli/stability.h`: `bolt stability`. `cli/screen.h`, `wave.h`, `sixel.h`: the screen in the terminal.
 - `core/a2.h`: the A2 on the cpugrad backend. `core/gpu_a2.h`: on the GPU, weights written at every step and gradients read
   back (in the order of `.nam` files); `Forward`/`Backward` and `Step` (a whole step in a single submission).
 - `core/hypernet.h`: hypernetwork and Adam. `core/bolt_job.h`: `job.json`, its checks, model structure and initial weights.

@@ -44,6 +44,25 @@ inline size_t WaveWeights(int channels)
     return count;
 }
 
+inline Json ReadPnam(const fs::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    Require(in.good(), "cannot open " + Utf8(path));
+    Require(in.peek() == '{', Utf8(path) + " is not a .pnam");
+    return ReadJson(path);
+}
+
+inline Json ModelControls(const Json& payload)
+{
+    const Json& config = payload.at("config");
+    return config.contains("params") ? config.at("params") : config.at("submodels").at(0).at("config").at("params");
+}
+
+inline int ModelRate(const Json& payload)
+{
+    return payload.contains("sample_rate") && !payload.at("sample_rate").is_null() ? payload.at("sample_rate").get<int>() : 48000;
+}
+
 // "full" or "lite" of a .pnam that holds both, or the only one there is
 inline EvalNetwork LoadNetwork(const Json& payload, const std::string& size)
 {
@@ -324,16 +343,10 @@ struct EvalOptions
 
 inline int Evaluate(const EvalOptions& options)
 {
-    {
-        std::ifstream in(options.model, std::ios::binary);
-        Require(in.good(), "cannot open " + Utf8(options.model));
-        Require(in.peek() == '{', Utf8(options.model) + " is not a .pnam");
-    }
-    const Json payload = ReadJson(options.model);
+    const Json payload = ReadPnam(options.model);
     const EvalNetwork network = LoadNetwork(payload, options.size);
-    const Json specs = payload.at("config").contains("params") ? payload.at("config").at("params")
-        : payload.at("config").at("submodels").at(0).at("config").at("params");
-    const int rate = payload.contains("sample_rate") && !payload.at("sample_rate").is_null() ? payload.at("sample_rate").get<int>() : 48000;
+    const Json specs = ModelControls(payload);
+    const int rate = ModelRate(payload);
     const std::vector<EvalRow> rows = EvalRows(options.data, options.dataDir, options.all);
     Require(!rows.empty(), "no captures to evaluate");
 

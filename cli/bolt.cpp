@@ -10,6 +10,8 @@
 // bolt eval MODEL.pnam DATA [--csv FILE] [--size full|lite] [--all] [--data DIR] [--threads N]
 //       how close the model is to each validation (--all: to the training captures too). DATA is a job.json or ParaNAM's
 //       data.json, or their folder; does not use the GPU (eval.h)
+// bolt stability MODEL.pnam [--input WAV] [--json FILE] [--threads N]
+//       does the model blow up on loud or unusual signals? Many positions of the controls; does not use the GPU (stability.h)
 // bolt bench [--gpus 1|2] [--seconds N] [--json]    how fast this card trains: needs no job
 // bolt --version
 // Exit code: 0 finished, paused or stopped; 1 error; 2 wrong command; 3 invalid job.
@@ -42,6 +44,7 @@
 #include "new_job.h"
 #include "wave.h"
 #include "screen.h"
+#include "stability.h"
 
 using pnam::Vector;
 
@@ -956,6 +959,7 @@ int Usage()
                          "       bolt check JOB [--data DIR] [--json]\n"
                          "       bolt watch JOB\n"
                          "       bolt eval MODEL.pnam DATA [--csv FILE] [--size full|lite] [--all] [--data DIR] [--threads N]\n"
+                         "       bolt stability MODEL.pnam [--input WAV] [--json FILE] [--threads N]\n"
                          "       bolt bench [--gpus 1|2] [--seconds N] [--json]\n"
                          "       bolt --version\n");
     return 2;
@@ -1258,6 +1262,51 @@ int Eval(const std::vector<std::string>& args)
     }
 }
 
+int Stability(const std::vector<std::string>& args, const pnam::fs::path& loudness)
+{
+    pnam::StabilityOptions options;
+    options.loudness = loudness;
+    std::vector<std::string> paths;
+    for (size_t i = 0; i < args.size(); i++)
+    {
+        const std::string& option = args[i];
+        if (!option.starts_with("--"))
+        {
+            paths.push_back(option);
+            continue;
+        }
+        const bool known = option == "--input" || option == "--json" || option == "--threads";
+        if (!known || i + 1 == args.size())
+        {
+            std::fprintf(stderr, known ? "%s: missing value\n" : "unknown option: %s\n", option.c_str());
+            return Usage();
+        }
+        const std::string& value = args[++i];
+        if (option != "--threads")
+            (option == "--input" ? options.input : options.json) = value;
+        else if (value.empty() || value.size() > 3 || value.find_first_not_of("0123456789") != std::string::npos || std::stoi(value) == 0)
+        {
+            std::fprintf(stderr, "--threads: invalid value \"%s\"\n", value.c_str());
+            return Usage();
+        }
+        else
+            options.threads = std::stoul(value);
+    }
+    if (paths.size() != 1)
+        return Usage();
+    options.model = paths[0];
+    try
+    {
+        return pnam::CheckStability(options);
+    }
+    catch (const std::exception& e)
+    {
+        std::fflush(stdout);
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+}
+
 int main(int argc, char** argv)
 {
     std::vector<std::string> args(argv + 1, argv + argc);
@@ -1271,6 +1320,8 @@ int main(int argc, char** argv)
 
     if (args[0] == "eval")
         return Eval({ args.begin() + 1, args.end() });
+    if (args[0] == "stability")
+        return Stability({ args.begin() + 1, args.end() }, pnam::fs::path(argv[0]).parent_path() / "loudness_input.wav");
     if (args[0] == "bench")
     {
         try

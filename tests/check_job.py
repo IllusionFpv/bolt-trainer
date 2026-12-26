@@ -308,6 +308,46 @@ def evaluating(exe, test, folder: Path, keep=None) -> None:
     test("eval: not a .pnam", run(exe, "eval", data / "a.wav", folder).returncode == 1)
     test("eval: wrong command", run(exe, "eval", model).returncode == 2 and run(exe, "eval", model, folder, "--size", "half").returncode == 2)
     model.write_text(json.dumps(payload), "utf-8")
+    stability(exe, test, folder, payload)
+
+
+# Highest output of the Full and of the Lite of evaluating() on each input of bolt stability, over all its positions, from PyTorch
+PEAKS = {"full": [47.2534, 53.1667, 44.2255, 46.1962, 50.7152, 56.447, 46.3767, 58.1304, 50.7954],
+         "lite": [2.38522, 3.06941, 2.11308, 2.3131, 2.96782, 3.92675, 2.34183, 3.61972, 3.24741]}
+
+
+def stability(exe, test, folder: Path, payload: dict) -> None:
+    """bolt stability: the peaks of PyTorch, and the verdict."""
+    report = folder / "stability.json"
+
+    def check(model: dict, *options):
+        (folder / "s.pnam").write_text(json.dumps(model), "utf-8")
+        r = run(exe, "stability", folder / "s.pnam", "--input", folder / "data" / "input.wav", "--json", report, *options)
+        return r, json.loads(report.read_text("utf-8")) if r.returncode == 0 else {}
+
+    lite = copy.deepcopy(payload)
+    lite["config"]["submodels"] = lite["config"]["submodels"][:1]
+    for size, model in (("full", payload), ("lite", lite)):
+        r, answer = check(model)
+        test(f"stability {size}", r.returncode == 0 and "UNSTABLE" in r.stdout and answer["stable"] is False, r.stderr or r.stdout[-300:])
+        rows = [list(p["controls"].values()) for p in answer.get("positions", [])]
+        test(f"stability {size}: positions", len(rows) == 1 + 2 * 3 + 40 == answer["tested"] and rows[0] == [5, 1]
+             and all([g, m] in rows[1:7] for g in (0, 10) for m in (0, 1, 2)), rows[:8])
+        found = [x["peak"] for x in answer.get("inputs", [])]
+        test(f"stability {size}: peaks like PyTorch", len(found) == len(PEAKS[size])
+             and all(abs(a - b) <= 1e-3 * b for a, b in zip(found, PEAKS[size])), found)
+        test(f"stability {size}: summary", answer.get("peak") == max(found) and answer["unstable"] == sum(max(p["peaks"]) > 2 for p in answer["positions"]))
+    test("stability: same with two threads", check(lite, "--threads", 2)[1] == answer)
+    quiet = copy.deepcopy(lite)
+    quiet["weights"] = [v / 100 for v in lite["weights"]]
+    r, answer = check(quiet)
+    test("stability: a stable model", answer.get("stable") is True and answer["unstable"] == 0 and "\nstable: peak" in r.stdout, r.stdout[-300:])
+    huge = copy.deepcopy(lite)
+    huge["weights"] = [v * 1e6 for v in lite["weights"]]
+    r, answer = check(huge)
+    test("stability: output not finite", answer.get("stable") is False and answer["peak"] is None and "not finite" in r.stdout, r.stdout[-300:])
+    test("stability: wrong command", run(exe, "stability").returncode == 2 and run(exe, "stability", folder / "s.pnam", "--what", "1").returncode == 2)
+    test("stability: not a .pnam", run(exe, "stability", folder / "data" / "a.wav").returncode == 1)
 
 
 def reading(exe, templates) -> Tests:
