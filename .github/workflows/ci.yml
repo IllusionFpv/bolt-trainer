@@ -70,7 +70,8 @@ jobs:
           echo "$RUNNER_TEMP/$SDK/x86_64/bin" >> "$GITHUB_PATH"
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13 -DBOLT_PORTABLE=ON
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13 -DBOLT_PORTABLE=ON \
+            -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so.1
           cmake --build build --target bolt --parallel
       - name: Zip
         run: |
