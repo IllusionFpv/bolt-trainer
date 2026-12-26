@@ -17,6 +17,7 @@ import math
 import os
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,12 @@ def write_wav(path: Path, samples, rate=RATE, channels=1, times=1) -> None:
         w.setsampwidth(2)
         w.setframerate(rate)
         w.writeframes(array.array("h", [int(max(-1, min(1, v)) * 32000) for v in samples]).tobytes() * times)
+
+
+def write_float(path: Path, samples) -> None:
+    body = struct.pack(f"<{len(samples)}f", *samples)
+    path.write_bytes(b"RIFF" + struct.pack("<I", 36 + len(body)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 3, 1, RATE, RATE * 4, 4, 32)
+                     + b"data" + struct.pack("<I", len(body)) + body)
 
 
 def make_job(folder: Path) -> dict:
@@ -506,8 +513,6 @@ REFUSED = [
     ("model.net.config.trainable_ir_taps", 512, "trainable_ir_taps"),
     ("preferences.advanced_training.branch_loss_reduction", "mean", "branch_loss_reduction"),
     ("model.loss.training_recipe", "legacy", "branch_loss_reduction"),
-    ("preferences.advanced_training.check_nonfinite_gradients", True, "check_nonfinite_gradients"),
-    ("model.check_nonfinite_gradients", True, "check_nonfinite_gradients"),
     ("preferences.advanced_training.deterministic_training", True, "deterministic_training"),
     ("learning.trainer.deterministic", True, "deterministic_training"),
     ("preferences.advanced_training.mrstft_floor_dbfs", -80.0, "mrstft_floor_dbfs"),
@@ -550,9 +555,11 @@ def refusing(exe, test, folder: Path) -> None:
     for path, value, word in REFUSED:
         code, text = said([(path, value)])
         test(f"ParaNAM job: {path} = {value} refused", code == 3 and "not supported" in text and word in text, text)
+    code, text = said([("model.check_nonfinite_gradients", True)])
+    test("ParaNAM job: the gradient check is always there", "nonfinite" not in text, text)
     code, text = said([REFUSED[0][:2], REFUSED[3][:2]])
     test("ParaNAM job: all of them in one go", "a2_activation" in text and "trainable_ir_taps" in text, text)
-    code, text = said([("model.loss.mrstft_weight", 0), REFUSED[11][:2]])
+    code, text = said([("model.loss.mrstft_weight", 0), next(r[:2] for r in REFUSED if r[0] == "model.loss.mrstft_floor_dbfs")])
     test("ParaNAM job: the floor does not matter without the MRSTFT", "mrstft_floor_dbfs" not in text, text)
 
 
@@ -839,6 +846,35 @@ def training(exe) -> Tests:
         job["training"]["epochs"] = 4
         r, p = train()
         test("starts again after the error", r.returncode == 0 and p["status"] == "completed" and "error" not in p, r.stderr)
+
+        # gradients that are not finite: with one impossible sample those steps are skipped and the rest is trained; if they
+        # are all like that it stops, and what was there stays
+        other = Path(tmp) / "broken"
+        job = make_job(other)
+        folder, file, progress, model = other, other / "job.json", other / "progress.json", other / "model.pnam"
+        job["training"]["loss"] = {"waveform": "mse", "spectral_weight": 0.0005}
+        sound = (other / "data" / "b.wav").read_bytes()
+        write_float(other / "data" / "b.wav", [1e30 if i == RATE else 0.1 for i in range(RATE * 3 // 2)])
+        r, p = train()
+        test("one bad sample: its steps are skipped", r.returncode == 0 and 0 < p.get("skipped_steps", 0) < p["global_step"]
+             and "steps skipped" in r.stdout and all(math.isfinite(e["full"]) for e in p["esr_history"]), r.stdout + r.stderr)
+        # a NaN is written as null. Lists of only null are empty settings of the layers, not weights
+        lists = [json.loads(t) for t in re.findall(r"\[[-+.\deE,\snul]*\]", model.read_text("utf-8"))]
+        lists = [v for v in lists if len(v) != 23 or any(x is not None for x in v)]
+        bad = [(len(v), v.count(None)) for v in lists if None in v]
+        test("one bad sample: the weights are finite", sum(map(len, lists)) > 1000 and not bad, bad)
+        before, checkpoint = model.read_bytes(), (other / "checkpoint.bin").read_bytes()
+        for name in ("a", "b"):
+            write_float(other / "data" / f"{name}.wav", [1e30] * (RATE * 3 // 2))
+        job["data"]["train"] = job["data"]["train"][:2]
+        job["training"]["epochs"] = 200
+        r, p = train()
+        test("nothing but bad samples: it stops", r.returncode != 0 and p["status"] == "failed" and "diverged" in p["error"], r.stdout[-300:] + r.stderr)
+        test("nothing but bad samples: the best model is still there", model.read_bytes() == before and len(checkpoint) == (other / "checkpoint.bin").stat().st_size)
+        (other / "data" / "a.wav").write_bytes(sound), (other / "data" / "b.wav").write_bytes(sound)
+        job["training"]["epochs"] = p["completed_epoch"] + 1
+        r, p = train()
+        test("and it can go on from the checkpoint", r.returncode == 0 and p["skipped_steps"] == 0 and math.isfinite(p["esr_history"][-1]["full"]), r.stdout + r.stderr)
 
         # a single network, 16-bit, from scratch in another folder
         other = Path(tmp) / "single"

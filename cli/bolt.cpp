@@ -305,7 +305,15 @@ public:
                 std::fill(perBranch[side][0].begin() + from, perBranch[side][0].begin() + to, 0.0f);
                 kept.insert(kept.end(), job.branches[side].params[0].begin() + from, job.branches[side].params[0].begin() + to);
             }
-        adam.Update(params, grads, rates, job.decay, job.clip);
+        constexpr size_t Hopeless = 50;    // steps skipped in a row
+        if (adam.Update(params, grads, rates, job.decay, job.clip))
+            skippedInARow = 0;
+        else
+        {
+            skipped++;
+            pnam::Require(++skippedInARow < Hopeless, std::to_string(Hopeless) + " steps in a row without a valid gradient: the training has diverged. "
+                "The checkpoint of the last finished epoch and the best model are kept; try a lower learning rate, or check the WAVs");
+        }
         auto value = kept.begin();
         for (size_t side = 0; side < 2; side++)
             for (const auto& [from, to] : job.inactive[side])
@@ -646,10 +654,11 @@ public:
                 if (std::chrono::duration<double>(now - reported).count() >= 0.5)
                 {
                     const double speed = (done + 1) / std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-                    control.Write({ { "batches_completed", done + 1 }, { "batch_fraction", (double)(done + 1) / batches.size() },
+                    control.Write({ { "skipped_steps", skipped }, { "batches_completed", done + 1 }, { "batch_fraction", (double)(done + 1) / batches.size() },
                         { "iterations_per_second", speed },
                         { "eta", ((double)(epochs - epoch) * batches.size() - (done + 1)) / speed } });
                     view.step = done + 1;
+                    view.skipped = skipped;
                     view.elapsed = control.Elapsed();
                     view.speed = speed;
                     view.eta = ((double)(epochs - epoch) * batches.size() - (done + 1)) / speed;
@@ -674,6 +683,8 @@ public:
                 std::printf("Epoch %zu/%zu: %zu steps, %.1f it/s, %.1f s + validation %.1f s | ESR Full=%s Lite=%s%s\n", epoch, epochs,
                     batches.size(), batches.size() / training, training, std::chrono::duration<double>(end - middle).count(),
                     text(1, esrFull).c_str(), text(0, esrLite).c_str(), improved ? " (best)" : "");
+                if (skipped)
+                    std::printf("  %zu steps skipped so far: their gradient was not valid\n", skipped);
                 PrintProfile(training, batches.size());
                 std::fflush(stdout);
             }
@@ -698,7 +709,7 @@ public:
             }
             screen.Snapshot();
             screen.Draw(view);
-            control.Write({ { "batches_completed", batches.size() }, { "batch_fraction", 1 }, { "global_step", updates },
+            control.Write({ { "skipped_steps", skipped }, { "batches_completed", batches.size() }, { "batch_fraction", 1 }, { "global_step", updates },
                 { "iterations_per_second", batches.size() / training }, { "eta", (double)(epochs - epoch) * seconds },
                 { "export", best[primary].epoch ? pnam::Json(pnam::Utf8(pnamPath)) : pnam::Json() } });
         }
@@ -768,6 +779,7 @@ private:
     std::unique_ptr<pnam::GpuA2<8>> fullParts[2];
     pnam::Adam adam;
     size_t updates = 0, epoch = 0;
+    size_t skipped = 0, skippedInARow = 0;    // steps whose gradient was not made of finite numbers (in this run)
     pnam::Best best[2];
     Vector stimulus;
     double conditioner = 0, optimizer = 0;
@@ -915,6 +927,7 @@ void Watch(const pnam::fs::path& dir)
             view.step = status == "running" && number("batch_fraction") < 1 ? (size_t)number("batches_completed") : 0;
             view.speed = number("iterations_per_second");
             view.elapsed = p.contains("elapsed") ? number("elapsed") : -1;
+            view.skipped = (size_t)number("skipped_steps");
             view.eta = status == "running" && p.contains("eta") && p["eta"].is_number() ? p["eta"].get<double>() : -1;
 
             const auto touched = pnam::fs::last_write_time(progressPath, error);

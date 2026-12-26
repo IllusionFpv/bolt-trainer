@@ -450,7 +450,8 @@ inline bool OtherActivation(const Json& config)
     return config.is_array() && std::any_of(config.begin(), config.end(), [](const Json& item) { return item.is_structured() && OtherActivation(item); });
 }
 
-// The settings of ParaNAM Trainer that change the training and Bolt does not have: refused, never left out in silence. They
+// The settings of ParaNAM Trainer that change the training and Bolt does not have: refused, never left out in silence
+// (check_nonfinite_gradients is not among them: Bolt always does it). They
 // are looked for both among the settings and where ParaNAM Trainer writes the value its engines read
 inline void RefuseUnsupported(const Json& spec, const Json& payload)
 {
@@ -469,7 +470,6 @@ inline void RefuseUnsupported(const Json& spec, const Json& payload)
         || OtherActivation(payload.value("config", Json::object())), "a2_activation (only LeakyReLU)");
     refuse(number(options, "trainable_ir_taps", 0) != 0 || number(net, "trainable_ir_taps", 0) != 0, "trainable_ir_taps");
     refuse(options.value("branch_loss_reduction", "sum") != "sum" || loss.value("training_recipe", "a2") == "legacy", "branch_loss_reduction (only sum)");
-    refuse(on(options, "check_nonfinite_gradients") || on(model, "check_nonfinite_gradients"), "check_nonfinite_gradients");
     refuse(on(options, "deterministic_training") || on(trainer, "deterministic"), "deterministic_training");
     if (number(loss, "mrstft_weight", 0) != 0)    // without the MRSTFT these two mean nothing
     {

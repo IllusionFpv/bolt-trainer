@@ -110,6 +110,7 @@ public:
     struct State
     {
         size_t epoch = 0, epochs = 0, step = 0, steps = 0;    // epoch = finished ones
+        size_t skipped = 0;        // steps thrown away because their gradient was not valid
         double speed = 0, eta = -1, elapsed = -1;    // seconds; negative = not known
         bool paused = false;       // engine off: paused, or nothing is running
         bool watching = false;     // only watching a training of another process
@@ -574,6 +575,8 @@ private:
         std::vector<std::string> rows = { "" };
         rows.insert(rows.end(), info.begin(), info.end());
         rows.push_back(Format("step %zu of %zu in the epoch", state.step, state.steps));
+        if (state.skipped)
+            rows.push_back(Format("%zu steps skipped: their gradient was not valid", state.skipped));
         if (state.elapsed >= 0)
             rows.push_back("elapsed: " + Time(state.elapsed));
         rows.push_back(std::string("graphics: ") + (graphics ? "sixel" : "characters"));
@@ -637,6 +640,8 @@ private:
             help = note + "   " + help;
         }
         std::vector<std::string> more;    // as many as fit
+        if (state.skipped)
+            more.push_back(Format("   ! %zu steps skipped", state.skipped));
         if (net.read)
             more.push_back("   [v] view");
         more.push_back("   [i] info");
