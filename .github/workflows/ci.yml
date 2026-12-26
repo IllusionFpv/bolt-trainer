@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Linux: build and all the tests, training included, on Mesa's software Vulkan (the runners have no GPU).
+# Linux zip: built on an older Ubuntu, so that it also runs on systems that are not recent; the tests run on the program unzipped.
 # Windows: build, the tests that need no GPU, and the zip to download (in the artifacts of the run).
 name: CI
 
@@ -42,6 +43,52 @@ jobs:
         run: python3 tests/check_job.py build/bolt --train
       - name: Does it still learn the same way?
         run: python3 tests/regression.py build/bolt
+
+  linux-zip:
+    name: Linux, the zip
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      SDK: 1.4.363.1
+      SDK_SHA256: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Tools
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends g++-13 ninja-build libvulkan1 mesa-vulkan-drivers
+      - name: Vulkan SDK
+        run: |
+          file="$RUNNER_TEMP/vulkan-sdk.tar.xz"
+          curl -sSfL --retry 3 -o "$file" "https://sdk.lunarg.com/sdk/download/$SDK/linux/vulkansdk-linux-x86_64-$SDK.tar.xz"
+          echo "$SDK_SHA256  $file" | sha256sum -c
+          tar -xf "$file" -C "$RUNNER_TEMP"
+          echo "VULKAN_SDK=$RUNNER_TEMP/$SDK/x86_64" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/$SDK/x86_64/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13 -DBOLT_PORTABLE=ON
+          cmake --build build --target bolt --parallel
+      - name: Zip
+        run: |
+          python3 package.py
+          unzip -q build/bolt-linux-x64.zip -d "$RUNNER_TEMP/zip"
+          ldd "$RUNNER_TEMP/zip/bolt/bolt"
+          ! ldd "$RUNNER_TEMP/zip/bolt/bolt" | grep -E 'libstdc|libvulkan|not found'
+      - name: Job format and checks
+        run: python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt"
+      - name: bolt new
+        run: python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --new
+      - name: Training, pause, resume, errors
+        run: python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --train
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bolt-linux-x64
+          path: build/bolt-linux-x64.zip
+          if-no-files-found: error
 
   windows:
     name: Windows, with the zip

@@ -25,7 +25,8 @@ bolt bench [--gpus 2] [--json]          # how fast is this card? needs no captur
 `bolt.exe` from a terminal: nothing to install. It needs a processor with AVX2 and a graphics driver with Vulkan. The program is not
 signed, so Windows may warn you the first time. Start with `bolt bench`, which tells whether your card works.
 
-**Linux:** build it from source, see [Building](#building).
+**Linux:** `bolt-linux-x64.zip`, from the same page. Unzip it and run `./bolt` from a terminal. It needs an x86-64 processor with
+AVX2, glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36...) and a graphics driver with Vulkan (`libvulkan.so.1`).
 
 ## From captures to a model
 
@@ -105,6 +106,7 @@ You need the Vulkan SDK. After cloning: `git submodule update --init --recursive
   `build\bolt.exe`. It needs a processor with AVX2 and a graphics driver with Vulkan, nothing else to install.
   `python package.py` makes the zip to give to others.
 - **Linux:** CMake, Ninja, clang or g++: `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build --target bolt`.
+  For a program to give to others add `-DBOLT_PORTABLE=ON`, then `python3 package.py` makes the zip.
   If the SDK does not include the loader, point to the system one: `-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so.1`.
 
 `loudness_input.wav`, next to the program, is needed for the loudness metadata: move it together with the program.

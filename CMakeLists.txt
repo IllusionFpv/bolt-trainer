@@ -13,10 +13,16 @@ set(CPUGRAD_BUILD_TESTS OFF CACHE BOOL "")
 set(CPUGRAD_GPU ON CACHE STRING "")
 add_subdirectory(deps/cpugrad cpugrad EXCLUDE_FROM_ALL)
 
+# Linux: a program to give to others, for any processor with AVX2 (like on Windows) and with the C++ library inside
+option(BOLT_PORTABLE "Linux: build for x86-64-v3 instead of this machine, and link the C++ library statically" OFF)
+
 add_library(pnam_core INTERFACE)
 target_include_directories(pnam_core INTERFACE core)
 target_link_libraries(pnam_core INTERFACE gpugrad)
-if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+if (BOLT_PORTABLE AND NOT MSVC)
+    target_compile_options(pnam_core INTERFACE -march=x86-64-v3)
+    target_link_options(pnam_core INTERFACE -static-libstdc++ -static-libgcc -s)
+elseif (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     if (MSVC)
         target_compile_options(pnam_core INTERFACE /arch:AVX2)
     else()

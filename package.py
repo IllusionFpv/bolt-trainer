@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Makes the zip to download: python package.py [BUILD_FOLDER] -> BUILD_FOLDER/bolt-windows-x64.zip
+"""Makes the zip to download: python package.py [BUILD_FOLDER] -> BUILD_FOLDER/bolt-windows-x64.zip (Linux: bolt-linux-x64.zip)
 
 The program, the stimulus for the loudness, the guide and the license of everything that is compiled in."""
 
@@ -28,15 +28,26 @@ LICENSES = {
 
 def main() -> None:
     build = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build"
-    files = {"bolt.exe": build / "bolt.exe", "loudness_input.wav": ROOT / "resources/loudness_input.wav",
+    system, program = ("windows", "bolt.exe") if sys.platform == "win32" else ("linux", "bolt")
+    files = {program: build / program, "loudness_input.wav": ROOT / "resources/loudness_input.wav",
              "LICENSE.txt": ROOT / "LICENSE", "THIRD_PARTY.md": ROOT / "THIRD_PARTY.md", "README.md": ROOT / "README.md",
              "docs/job.md": ROOT / "docs/job.md"}
-    files |= {f"licenses/{name}.txt": ROOT / path for name, path in LICENSES.items()}
+    for name, path in LICENSES.items():
+        if (ROOT / path).is_dir():
+            inside = {f"licenses/{name}/{p.relative_to(ROOT / path).as_posix()}": p for p in sorted((ROOT / path).rglob("*")) if p.is_file()}
+            if not inside:
+                raise SystemExit(f"{path}: no licenses inside")
+            files |= inside
+        else:
+            files[f"licenses/{name}.txt"] = ROOT / path
     files |= {f"docs/images/{p.name}": p for p in sorted((ROOT / "docs/images").glob("*.gif"))}
-    target = build / "bolt-windows-x64.zip"
+    target = build / f"bolt-{system}-x64.zip"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as out:
         for name, path in files.items():
-            out.write(path, f"bolt/{name}")
+            entry = zipfile.ZipInfo.from_file(path, f"bolt/{name}")
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            entry.external_attr = (0o100755 if name == program else 0o100644) << 16    # unzip keeps the program executable
+            out.writestr(entry, path.read_bytes())
     print(f"{target}: {len(files)} files, {target.stat().st_size / 1e6:.1f} MB")
 
 
