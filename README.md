@@ -48,7 +48,7 @@ measured, and a Linear Volume keeps its measured curve. Tried on a real project:
 Details: [docs/job.md](docs/job.md).
 
 What it does: HyperA2 and static A2 (Lite, Full or both), mse and dual_file_esr losses, MRSTFT, Adam, 16-bit, choice of the best model by
-validation, pause and resume. Anything else is rejected. `train_esr` is missing from the metadata.
+validation, pause and resume. Steps whose gradient is not finite are skipped. Anything else is rejected. `train_esr` is missing from the metadata.
 
 ![Bolt training a parametric model: ESR curves of Full and Lite, speed and progress](docs/images/progress.gif)
 
@@ -68,7 +68,7 @@ Close games and other programs that use the card first. `--json` is for comparin
 ## The screen
 
 Run `bolt train` in a terminal and it shows the training live; `bolt watch JOB` opens the same screen on a training started
-elsewhere. It does not need the WAVs. Drawing runs on its own thread, so training does not wait for it. Press `v` to change view:
+elsewhere. It does not need the WAVs. The drawing fills the window. Drawing runs on its own thread, so training does not wait for it. Press `v` to change view:
 
 | View | What it shows |
 |---|---|
