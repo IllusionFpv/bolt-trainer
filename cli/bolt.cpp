@@ -12,6 +12,10 @@
 //       data.json, or their folder; does not use the GPU (eval.h)
 // bolt stability MODEL.pnam [--input WAV] [--json FILE] [--threads N]
 //       does the model blow up on loud or unusual signals? Many positions of the controls; does not use the GPU (stability.h)
+// bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]
+//       how much of its hypernetwork the model uses. DATA as for bolt eval: only the training positions are read (inspect.h)
+// bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]
+//       loudness and gain measured again; --out: writes copies of the models with the new numbers
 // bolt bench [--gpus 1|2] [--seconds N] [--json]    how fast this card trains: needs no job
 // bolt --version
 // Exit code: 0 finished, paused or stopped; 1 error; 2 wrong command; 3 invalid job.
@@ -40,6 +44,7 @@
 #include "eval.h"
 #include "export.h"
 #include "gpu_a2.h"
+#include "inspect.h"
 #include "job.h"
 #include "new_job.h"
 #include "wave.h"
@@ -960,6 +965,8 @@ int Usage()
                          "       bolt watch JOB\n"
                          "       bolt eval MODEL.pnam DATA [--csv FILE] [--size full|lite] [--all] [--data DIR] [--threads N]\n"
                          "       bolt stability MODEL.pnam [--input WAV] [--json FILE] [--threads N]\n"
+                         "       bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]\n"
+                         "       bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]\n"
                          "       bolt bench [--gpus 1|2] [--seconds N] [--json]\n"
                          "       bolt --version\n");
     return 2;
@@ -1307,6 +1314,62 @@ int Stability(const std::vector<std::string>& args, const pnam::fs::path& loudne
     }
 }
 
+// bolt hypernetwork and bolt loudness
+int Inspect(const std::string& command, const std::vector<std::string>& args, const pnam::fs::path& stimulus)
+{
+    const bool loudness = command == "loudness";
+    pnam::HypernetworkOptions hypernetwork;
+    pnam::LoudnessOptions level;
+    level.stimulus = stimulus;
+    std::vector<std::string> paths;
+    for (size_t i = 0; i < args.size(); i++)
+    {
+        const std::string& option = args[i];
+        if (!option.starts_with("--"))
+        {
+            paths.push_back(option);
+            continue;
+        }
+        const bool known = loudness ? option == "--out" : option == "--points" || option == "--json";
+        if (!known || i + 1 == args.size())
+        {
+            std::fprintf(stderr, known ? "%s: missing value\n" : "unknown option: %s\n", option.c_str());
+            return Usage();
+        }
+        const std::string& value = args[++i];
+        if (option == "--out")
+            level.out = value;
+        else if (option == "--json")
+            hypernetwork.json = value;
+        else if (value.empty() || value.size() > 4 || value.find_first_not_of("0123456789") != std::string::npos || std::stoi(value) < 2)
+        {
+            std::fprintf(stderr, "--points: invalid value \"%s\"\n", value.c_str());
+            return Usage();
+        }
+        else
+            hypernetwork.points = std::stoul(value);
+    }
+    if (loudness ? paths.empty() : paths.size() != 2)
+        return Usage();
+    try
+    {
+        if (loudness)
+        {
+            level.models.assign(paths.begin(), paths.end());
+            return pnam::MeasureLoudness(level);
+        }
+        hypernetwork.model = paths[0];
+        hypernetwork.data = paths[1];
+        return pnam::InspectHypernetwork(hypernetwork);
+    }
+    catch (const std::exception& e)
+    {
+        std::fflush(stdout);
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+}
+
 int main(int argc, char** argv)
 {
     std::vector<std::string> args(argv + 1, argv + argc);
@@ -1322,6 +1385,8 @@ int main(int argc, char** argv)
         return Eval({ args.begin() + 1, args.end() });
     if (args[0] == "stability")
         return Stability({ args.begin() + 1, args.end() }, pnam::fs::path(argv[0]).parent_path() / "loudness_input.wav");
+    if (args[0] == "hypernetwork" || args[0] == "loudness")
+        return Inspect(args[0], { args.begin() + 1, args.end() }, pnam::fs::path(argv[0]).parent_path() / "loudness_input.wav");
     if (args[0] == "bench")
     {
         try

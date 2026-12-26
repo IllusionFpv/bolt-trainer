@@ -111,26 +111,14 @@ inline std::vector<std::vector<double>> StabilitySettings(const Json& specs)
     double corners = 1;
     for (const Json& spec : specs)
     {
-        const bool isSwitch = spec.value("type", "continuous") == "switch";
         std::vector<double> ends;
-        double initial = 0;
-        if (isSwitch)
-        {
-            const std::vector<std::string> names = Positions(spec);
-            for (size_t i = 0; i < names.size(); i++)
+        if (spec.value("type", "continuous") == "switch")
+            for (size_t i = 0; i < Positions(spec).size(); i++)
                 ends.push_back((double)i);
-            if (spec.contains("default") && spec.at("default").is_string())
-                initial = (double)(std::find(names.begin(), names.end(), spec.at("default").get<std::string>()) - names.begin());
-            else if (spec.contains("default") && spec.at("default").is_number())
-                initial = spec.at("default");
-        }
         else
-        {
             ends = { spec.at("min").get<double>(), spec.at("max").get<double>() };
-            initial = spec.contains("default") && spec.at("default").is_number() ? spec.at("default").get<double>() : ends[0];
-        }
         corners *= (double)ends.size();
-        defaults.push_back(initial);
+        defaults.push_back(InitialValue(spec));
         choices.push_back(std::move(ends));
     }
 
@@ -163,16 +151,7 @@ inline std::vector<std::vector<double>> StabilitySettings(const Json& specs)
 inline int CheckStability(const StabilityOptions& options)
 {
     const Json payload = ReadPnam(options.model);
-    // What is played is the Full; a model with a single network has no choice
-    std::string size = "full";
-    if (payload.value("architecture", "") == "ParametricSlimmableContainer")
-    {
-        size = payload.at("config").at("submodels").back().value("name", "full");
-        for (const Json& sub : payload.at("config").at("submodels"))
-            if (sub.value("name", "") == "full")
-                size = "full";
-    }
-    const EvalNetwork network = LoadNetwork(payload, size);
+    const EvalNetwork network = LoadNetwork(payload, PlayedSize(payload));
     const Json specs = ModelControls(payload);
     const std::vector<Stimulus> stimuli = Stimuli(options, ModelRate(payload));
     const std::vector<std::vector<double>> settings = StabilitySettings(specs);

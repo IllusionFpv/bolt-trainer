@@ -12,8 +12,8 @@
 #include <exception>
 #include <format>
 #include <mutex>
-#include <numbers>
 #include <set>
+#include <numbers>
 #include <string>
 #include <thread>
 #include <vector>
@@ -61,6 +61,31 @@ inline Json ModelControls(const Json& payload)
 inline int ModelRate(const Json& payload)
 {
     return payload.contains("sample_rate") && !payload.at("sample_rate").is_null() ? payload.at("sample_rate").get<int>() : 48000;
+}
+
+// What is played is the Full; a model with a single network has no choice
+inline std::string PlayedSize(const Json& payload)
+{
+    if (payload.value("architecture", "") != "ParametricSlimmableContainer")
+        return "full";
+    for (const Json& sub : payload.at("config").at("submodels"))
+        if (sub.value("name", "") == "full")
+            return "full";
+    return payload.at("config").at("submodels").back().at("name");
+}
+
+// Default value of a control; for a switch, the index of its position
+inline double InitialValue(const Json& spec)
+{
+    const bool given = spec.contains("default");
+    if (spec.value("type", "continuous") == "switch" && given && spec.at("default").is_string())
+    {
+        const std::vector<std::string> names = Positions(spec);
+        return (double)(std::find(names.begin(), names.end(), spec.at("default").get<std::string>()) - names.begin());
+    }
+    if (given && spec.at("default").is_number())
+        return spec.at("default");
+    return spec.value("type", "continuous") == "switch" ? 0.0 : spec.at("min").get<double>();
 }
 
 // "full" or "lite" of a .pnam that holds both, or the only one there is

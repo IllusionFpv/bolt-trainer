@@ -309,6 +309,7 @@ def evaluating(exe, test, folder: Path, keep=None) -> None:
     test("eval: wrong command", run(exe, "eval", model).returncode == 2 and run(exe, "eval", model, folder, "--size", "half").returncode == 2)
     model.write_text(json.dumps(payload), "utf-8")
     stability(exe, test, folder, payload)
+    inspecting(exe, test, folder, payload)
 
 
 # Highest output of the Full and of the Lite of evaluating() on each input of bolt stability, over all its positions, from PyTorch
@@ -348,6 +349,49 @@ def stability(exe, test, folder: Path, payload: dict) -> None:
     test("stability: output not finite", answer.get("stable") is False and answer["peak"] is None and "not finite" in r.stdout, r.stdout[-300:])
     test("stability: wrong command", run(exe, "stability").returncode == 2 and run(exe, "stability", folder / "s.pnam", "--what", "1").returncode == 2)
     test("stability: not a .pnam", run(exe, "stability", folder / "data" / "a.wav").returncode == 1)
+
+
+# The Full of evaluating() in PyTorch, on the same positions: 99% and 99.9% directions, still neurons and first share of the hidden
+# layer; the same of the changes of the weights; polynomials; size against the base; smoothness of Gain. And loudness and gain, Lite and Full
+HYPERNETWORK = [4, 5, 1, 0.6581, 4, 6, 0.66786, 0.211257, 0.218361, 0.219266, 0.16747, 0.72298, 1.03, 3]
+LOUDNESS = [-32.737663, 0.007452, -14.484394, 0.04293]
+
+
+def inspecting(exe, test, folder: Path, payload: dict) -> None:
+    """bolt hypernetwork and bolt loudness: the numbers of PyTorch."""
+    def close(found, expected, tolerance):
+        return expected is None or len(found) == len(expected) and all(abs(a - b) <= tolerance for a, b in zip(found, expected))
+
+    report = folder / "hypernetwork.json"
+    r = run(exe, "hypernetwork", folder / "test.pnam", folder, "--json", report)
+    answer = json.loads(report.read_text("utf-8")) if r.returncode == 0 else {}
+    test("hypernetwork", r.returncode == 0 and answer["controls"] == ["Gain", "Mode"] and answer["points"] == 256
+         and answer["hypernetwork"]["hidden"] == [8] and answer["hypernetwork"]["rank"] == 2, r.stderr)
+    layer, all_, gain = answer["layers"][0], answer["corrections"], answer["smoothness"]["Gain"]
+    numbers = [layer["c99"], layer["c999"], layer["still_neurons"], layer["shares"][0], all_["c99"], all_["c999"], all_["shares"][0],
+               *answer["explained"].values(), *answer["size"].values(), gain["ratio"], gain["stretches"]]
+    test("hypernetwork: like PyTorch", close(numbers, HYPERNETWORK, 2e-3), (numbers, HYPERNETWORK))
+    run(exe, "hypernetwork", folder / "test.pnam", folder / "data", "--json", report)
+    test("hypernetwork: same from data.json", json.loads(report.read_text("utf-8")) == answer)
+    test("hypernetwork: wrong command", run(exe, "hypernetwork", folder / "test.pnam").returncode == 2
+         and run(exe, "hypernetwork", folder / "test.pnam", folder, "--points", "x").returncode == 2)
+
+    out = folder / "loudness"
+    r = run(exe, "loudness", folder / "test.pnam", "--out", out)
+    test("loudness", r.returncode == 0, r.stderr)
+    written = json.loads((out / "test.pnam").read_text("utf-8"))
+    levels = [s["metadata"] for s in written["config"]["submodels"]]
+    numbers = [x for m in levels for x in (m["loudness"], m["gain"])]
+    test("loudness: like PyTorch", close(numbers, LOUDNESS, 2e-3), (numbers, LOUDNESS))
+    test("loudness: the Full's in the file", {k: written["metadata"][k] for k in ("loudness", "gain")} == levels[1], written["metadata"])
+    for model in (written, before := copy.deepcopy(payload)):
+        for place in (model["metadata"], *(s.setdefault("metadata", {}) for s in model["config"]["submodels"])):
+            place.pop("loudness", None)
+            place.pop("gain", None)
+    test("loudness: nothing else changes", written == before, differences(before, written)[:5])
+    r = run(exe, "loudness", folder / "test.pnam", "--out", folder)
+    test("loudness: never on the original", r.returncode == 1 and json.loads((folder / "test.pnam").read_text("utf-8")) == payload, r.stderr)
+    test("loudness: wrong command", run(exe, "loudness").returncode == 2)
 
 
 def reading(exe, templates) -> Tests:

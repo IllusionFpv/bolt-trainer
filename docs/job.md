@@ -157,6 +157,8 @@ longer be compared.
 | `bolt bench [--gpus 1\|2] [--seconds N] [--json]` | how fast this card trains, in 32 and 16 bit: about 40 s, needs no job. `--seconds`: length of each of the six measurements (5) |
 | `bolt eval MODEL.pnam DATA [--csv FILE] [--size full\|lite] [--all] [--data DIR] [--threads N]` | how close a finished model is to each validation (`--all`: to the training captures too), on the processor. `DATA`: a `job.json` or ParaNAM Trainer's `data.json`, or their folder |
 | `bolt stability MODEL.pnam [--input WAV] [--json FILE] [--threads N]` | does the model blow up on signals it was not trained on? On the processor. `--input`: also tries two seconds of the training input, 6 dB louder |
+| `bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]` | how much of its hypernetwork the Full uses. `DATA` as for `bolt eval`: only the training positions are read, no WAV |
+| `bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]` | loudness and gain measured again, as at the end of a training. `--out`: writes copies with the new numbers; the originals are never touched |
 | `bolt --version` | version of Bolt and of the job format |
 
 The CSV of `bolt eval` has one row per capture: `split`, `i`, `file`, the controls, `mute`, level of the model and of the capture
@@ -168,6 +170,12 @@ little from the one shown while training, which leaves out the first 6,346 sampl
 white noise, sweeps and a burst after silence, and measures the highest output of the Full. Training targets stay below 1: above 2,
 or not finite, the model is unstable. The exit code is 0 in both cases; the answer is in the last line and in the JSON (`stable`,
 `peak`, `input`, `controls`, and the peaks of every position).
+
+`bolt hypernetwork` computes the hypernetwork, without audio, on 256 positions or more, and reports: the directions that explain
+99% and 99.9% of the variation of each hidden layer (few out of many: it could be narrower) and of the changes of the weights
+(`corrections`); the neurons almost still; how much a polynomial of the knobs explains (`explained`: close to 1 at degree 1, a small
+network is enough); the size of the changes against the base weights; and, along each knob, the length of the path over that of the
+straight lines between training positions (`smoothness`: 1 is straight, well above it the model wobbles between the captures).
 
 Exit codes: 0 finished, paused or stopped (`status` tells which), 1 error, 2 wrong command, 3 invalid or unsupported job.
 
