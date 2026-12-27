@@ -3,7 +3,9 @@
   python check_job.py PATH/bolt.exe [TEMPLATE.json ...]
   python check_job.py PATH/bolt.exe --new         bolt new: folders of WAVs, ParaNAM datasets and projects
   python check_job.py PATH/bolt.exe --train       a tiny training on the GPU (a few seconds): finish, resume, changed
-                                                  validations, changed network, error; two at once, commands; bolt bench
+                                                  validations, changed network, error; two at once, commands; bolt bench.
+                                                  Each check is written as it is done, with the seconds since the start
+  python check_job.py PATH/bolt.exe --train --short        only the first of those trainings: does it train at all here?
 TEMPLATE.json = {"model": model.json, "template": fast-cpu-template.json} from ParaNAM Trainer: the model written by Bolt for
 the same controls and the same network must be equal, apart from the weights.
 """
@@ -163,15 +165,18 @@ BROKEN = [
 
 
 class Tests:
-    def __init__(self):
+    def __init__(self, live=False):
         self.failed = 0
         self.count = 0
+        self.start = time.monotonic() if live else None
 
     def __call__(self, name, good, detail=""):
         self.count += 1
         if not good:
             self.failed += 1
             print(f"FAIL  {name} {detail}")
+        if self.start is not None:
+            print(f"{time.monotonic() - self.start:6.0f} s  {name}", flush=True)
         return good
 
 
@@ -929,8 +934,8 @@ def occupied(exe, test, folder, job) -> None:
     command.unlink(missing_ok=True)
 
 
-def training(exe) -> Tests:
-    test = Tests()
+def training(exe, short=False) -> Tests:
+    test = Tests(live=True)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / "job"
         job = make_job(folder)
@@ -949,6 +954,8 @@ def training(exe) -> Tests:
         payload = json.loads(model.read_text("utf-8"))
         test("metadata", payload["metadata"]["name"] == "Test" and "loudness" in payload["metadata"]
              and payload["metadata"]["training"]["recipe"]["batch"] == 4)
+        if short:
+            return test
         best = p["best_esr"]
 
         model.unlink()  # the best model is in the checkpoint too
@@ -1087,6 +1094,6 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     program = str(Path(sys.argv[1]).resolve())  # Windows does not start a relative path with forward slashes
-    result = training(program) if sys.argv[2:] == ["--train"] else making(program) if sys.argv[2:] == ["--new"] else reading(program, sys.argv[2:])
+    result = training(program, sys.argv[3:] == ["--short"]) if sys.argv[2:] in (["--train"], ["--train", "--short"]) else making(program) if sys.argv[2:] == ["--new"] else reading(program, sys.argv[2:])
     print(f"{result.count - result.failed} of {result.count}")
     raise SystemExit(int(result.failed > 0))
