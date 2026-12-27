@@ -20,13 +20,21 @@ inline std::string Utf8(const fs::path& path)
 class Control
 {
 public:
+    // Changes only if whoever reads progress.json today would misread it; new keys do not count
+    static constexpr int ProgressVersion = 1;
+
+    // A request left over from the previous run would stop the new one right away. To be called before loading the captures:
+    // from then on a request is for this run, and is carried out at the first step
+    static void Clear(const fs::path& dir) { fs::remove(dir / "command.json"); }
+
     Control(const fs::path& dir, const std::string& device) : dir(dir)
     {
-        fs::remove(dir / "command.json");    // a request left over from the previous run would stop this one right away
         progress = Read("progress.json");
+        progress["version"] = ProgressVersion;
         progress["device"] = "vulkan";
         progress["device_name"] = device;
         progress.erase("error");
+        progress.erase("on_hold");    // left there by a run closed during a pause from the keyboard
         started = std::chrono::steady_clock::now() - std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double>(progress.value("elapsed", 0.0)));
     }
@@ -96,6 +104,8 @@ public:
             progress["status"] = "failed";
             progress["error"] = error;
             progress["eta"] = nullptr;
+            progress["version"] = ProgressVersion;
+            progress.erase("on_hold");
             WriteAtomic(dir / "progress.json", progress.dump(-1, ' ', false, Json::error_handler_t::replace));
         }
         catch (const std::exception&)

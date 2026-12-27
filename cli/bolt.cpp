@@ -46,6 +46,7 @@
 #include "gpu_a2.h"
 #include "inspect.h"
 #include "job.h"
+#include "lock.h"
 #include "new_job.h"
 #include "wave.h"
 #include "screen.h"
@@ -628,18 +629,24 @@ public:
                     if (key == 'p')
                     {
                         // Pause in place: the GPU stays idle and the time does not count in the speed
-                        const auto since = std::chrono::steady_clock::now();
+                        auto since = std::chrono::steady_clock::now();
                         view.paused = true;
                         screen.Draw(view);
-                        do
+                        for (int round = 0;; round++)
                         {
+                            if (round % 5 == 0)    // whoever follows must see that it is on hold, not closed
+                                control.Write({ { "on_hold", true } });
                             std::this_thread::sleep_for(std::chrono::milliseconds(100));
                             key = screen.Key();
-                        } while (key == 0 && control.Request().empty());
+                            const auto pause = std::chrono::steady_clock::now() - since;
+                            since += pause;
+                            begin += pause;
+                            control.Skip(pause);
+                            if (key != 0 || !control.Request().empty())
+                                break;
+                        }
                         view.paused = false;
-                        const auto pause = std::chrono::steady_clock::now() - since;
-                        begin += pause;
-                        control.Skip(pause);
+                        control.Write({ { "on_hold", false } });
                         screen.Draw(view);
                     }
                     quit = quit || key == 'q';
@@ -940,7 +947,8 @@ void Watch(const pnam::fs::path& dir)
                 screen.Snapshot();
             }
             view.note = status == "completed" ? "FINISHED" : status == "paused" ? "PAUSED (run it again to resume)"
-                : status == "stopped" ? "STOPPED" : status == "failed" ? "ERROR: " + p.value("error", "") : quiet > 30 ? "nothing written for " + std::to_string(quiet) + " s: is Bolt closed?" : "";
+                : status == "stopped" ? "STOPPED" : status == "failed" ? "ERROR: " + p.value("error", "") : quiet > 30 ? "nothing written for " + std::to_string(quiet) + " s: is Bolt closed?"
+                : p.contains("on_hold") && p["on_hold"] == true ? "PAUSED from the keyboard of its own window" : "";
             view.paused = !view.note.empty();
 
             for (pnam::Screen::Width* width : { &screen.full, &screen.lite })
@@ -1502,7 +1510,16 @@ int main(int argc, char** argv)
             return 0;
         }
 
-        started = stepsDir.empty() && measure.empty() && modelPath.empty();
+        std::unique_ptr<pnam::JobLock> lock;
+        if (stepsDir.empty() && measure.empty() && modelPath.empty())
+        {
+            if (const pnam::fs::path dir = pnam::JobDir(path); pnam::fs::is_directory(dir))
+            {
+                lock = std::make_unique<pnam::JobLock>(dir);    // if it is taken, progress.json belongs to the other one
+                started = true;
+                pnam::Control::Clear(dir);
+            }
+        }
         pnam::Job job;
         {
             pnam::Loading loading("loading the captures");
@@ -1533,7 +1550,7 @@ int main(int argc, char** argv)
     {
         std::fflush(stdout);
         std::fprintf(stderr, "error: %s\n", e.what());
-        if (started && pnam::fs::is_directory(pnam::JobDir(path)))
+        if (started)
             pnam::Control::Failed(pnam::JobDir(path), e.what());
         return dynamic_cast<const pnam::JobError*>(&e) ? 3 : 1;
     }

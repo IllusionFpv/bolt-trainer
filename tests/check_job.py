@@ -3,7 +3,7 @@
   python check_job.py PATH/bolt.exe [TEMPLATE.json ...]
   python check_job.py PATH/bolt.exe --new         bolt new: folders of WAVs, ParaNAM datasets and projects
   python check_job.py PATH/bolt.exe --train       a tiny training on the GPU (a few seconds): finish, resume, changed
-                                                  validations, changed network, error; bolt bench
+                                                  validations, changed network, error; two at once, commands; bolt bench
 TEMPLATE.json = {"model": model.json, "template": fast-cpu-template.json} from ParaNAM Trainer: the model written by Bolt for
 the same controls and the same network must be equal, apart from the weights.
 """
@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import wave
 from pathlib import Path
 
@@ -821,6 +822,94 @@ def making(exe) -> Tests:
     return test
 
 
+def until(condition, what, seconds=300):
+    end = time.time() + seconds
+    while not (value := condition()):
+        if time.time() > end:
+            raise SystemExit(f"never happened: {what}")
+        time.sleep(0.01)
+    return value
+
+
+def occupied(exe, test, folder, job) -> None:
+    """Two trainings of the same job, commands before and during the loading, pause from the keyboard."""
+    file, progress, command, lock = (folder / n for n in ("job.json", "progress.json", "command.json", "bolt.lock"))
+    file.write_text(json.dumps(dict(job, training=dict(job["training"], epochs=100000))), "utf-8")
+    last = {}
+
+    def state():
+        try:  # on Windows it cannot be read while it is being replaced
+            last.update(json.loads(progress.read_text("utf-8")))
+        except (OSError, ValueError):
+            pass
+        return last
+
+    def order(action):
+        (folder / "command.tmp").write_text(json.dumps({"action": action}), "utf-8")
+        (folder / "command.tmp").replace(command)
+
+    def start(**how):
+        last.clear()
+        return subprocess.Popen([exe, "train", str(folder)], **{"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, **how})
+
+    order("stop")  # left over
+    lock.touch()  # the same: a file without its process does not count
+    p = start()
+    try:
+        done = state().get("completed_epoch", 0)
+        until(lambda: p.poll() is not None or state().get("completed_epoch", 0) > done, "an epoch after an old command")
+        test("an old command does not stop it", p.poll() is None and state()["status"] == "running" and state()["version"] == 1, state())
+        r = run(exe, "train", folder)
+        test("a second training is refused", r.returncode == 1 and "already training" in r.stderr, r.stdout[-300:] + r.stderr)
+        done = state()["completed_epoch"]
+        until(lambda: p.poll() is not None or state()["completed_epoch"] > done, "an epoch after the refusal")
+        test("and the first one goes on", p.poll() is None and state()["status"] == "running" and "error" not in state(), state())
+        order("stop")
+        test("then it stops", p.wait(300) == 0 and state()["status"] == "stopped" and not lock.exists(), state())
+    finally:
+        p.kill()
+        p.wait()
+
+    p = start()
+    try:
+        until(lock.exists, "the lock")
+        time.sleep(0.05)
+        order("stop")
+        try:
+            code = p.wait(60)
+        except subprocess.TimeoutExpired:
+            code = None
+        test("a command during the loading is not lost", code == 0 and state()["status"] == "stopped", (code, state()))
+    finally:
+        p.kill()
+        p.wait()
+
+    if os.name != "nt":
+        keys, terminal = os.openpty()
+        p = start(stdin=terminal, env={**os.environ, "PNAM_SCREEN": "1", "PNAM_SIXEL": "0"})
+        try:
+            done = state().get("completed_epoch", 0)
+            until(lambda: state().get("completed_epoch", 0) > done, "an epoch with the screen")
+            os.write(keys, b"p")
+            until(lambda: state().get("on_hold"), "the pause from the keyboard")
+            before, elapsed = progress.stat().st_mtime_ns, state()["elapsed"]
+            until(lambda: progress.stat().st_mtime_ns != before, "progress.json written during the pause")
+            time.sleep(2)
+            test("pause from the keyboard", state()["status"] == "running" and state()["elapsed"] - elapsed < 1, state())
+            os.write(keys, b"p")
+            until(lambda: state().get("on_hold") is False, "the end of the pause")
+            order("stop")
+            test("and it goes on", p.wait(300) == 0 and state()["status"] == "stopped", state())
+        finally:
+            p.kill()
+            p.wait()
+            os.close(keys), os.close(terminal)
+
+    progress.write_text(json.dumps(dict(state(), status="running", on_hold=True)), "utf-8")
+    test("watch: paused from the keyboard", "PAUSED from the keyboard" in watch(exe, folder, until=b"PAUSED from the keyboard"))
+    command.unlink(missing_ok=True)
+
+
 def training(exe) -> Tests:
     test = Tests()
     with tempfile.TemporaryDirectory() as tmp:
@@ -863,6 +952,8 @@ def training(exe) -> Tests:
         job["training"]["epochs"] = 4
         r, p = train()
         test("starts again after the error", r.returncode == 0 and p["status"] == "completed" and "error" not in p, r.stderr)
+
+        occupied(exe, test, folder, job)
 
         # gradients that are not finite: with one impossible sample those steps are skipped and the rest is trained; if they
         # are all like that it stops, and what was there stays
