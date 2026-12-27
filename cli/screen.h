@@ -37,6 +37,7 @@
 #endif
 
 #include "sixel.h"
+#include "sound.h"
 
 namespace pnam
 {
@@ -191,6 +192,8 @@ public:
             view = std::clamp(std::atoi(start), 0, Views - 1);
         if (const char* choice = std::getenv("PNAM_ROCKET"))
             onCourse = std::string(choice) == "1";
+        if (const char* choice = std::getenv("PNAM_SOUND"))
+            sounds = std::string(choice) == "1";
         if (graphics && keys)
         {
             // the background color, for the images
@@ -263,9 +266,40 @@ public:
         painter.join();
         closing = true;
         Write(Compose() + Show());
+        if (Sounds(last); finished != std::chrono::steady_clock::time_point{})    // the program is about to end: let it be heard
+            std::this_thread::sleep_until(finished + std::chrono::milliseconds(2800));
     }
 
 private:
+    // Plays what there is to hear. A new best only if it is at least 5% better than the last one heard and not within 20 seconds of
+    // it: at the start nearly every epoch is a new best
+    void Sounds(const State& state)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        const Width& width = full.active ? full : lite;
+        if (width.bestEpoch && width.bestEpoch != heardEpoch)
+        {
+            const bool first = heardEpoch == 0;    // or the screen has just been opened on a training already started
+            heardEpoch = width.bestEpoch;
+            if (first)
+                heard = width.best;
+            else if (width.best < 0.95 * heard && now - heardAt >= std::chrono::seconds(20))
+            {
+                heard = width.best, heardAt = now;
+                if (sounds)
+                    PlaySoundFile("sound_best.wav");
+            }
+        }
+        if (state.epochs && state.epoch < state.epochs)
+            wasRunning = true;
+        else if (wasRunning && (closing || !onCourse || view || Arrived(state) >= Fall - 0.45))    // its bang when the rocket is gone
+        {
+            wasRunning = false;
+            if (sounds)
+                finished = now, PlaySoundFile("sound_finished.wav");
+        }
+    }
+
     void Run()
     {
         while (running)
@@ -283,7 +317,10 @@ private:
                 const auto every = std::chrono::milliseconds(moving ? 30 : (int)((!graphics || !view || view == 3 ? 120 : 160) * area));
                 // a large window takes longer: never more than about a third of the time goes in drawing
                 if (dirty || std::chrono::steady_clock::now() - painted >= std::max<std::chrono::steady_clock::duration>(every, 3 * cost))
+                {
                     drawing = true, dirty = false, out = Compose();
+                    Sounds(last);
+                }
             }
             if (drawing)    // outside the lock: the images take a while to encode, and the terminal to read them
             {
@@ -315,6 +352,12 @@ private:
                 details = !details, opened = std::chrono::steady_clock::now(), changed = true;
             else if ((c == 'r' || c == 'R') && view == 0 && !details)
                 onCourse = !onCourse, changed = true;
+            else if (c == 's' || c == 'S')
+            {
+                sounds = !sounds, changed = true;
+                if (sounds)    // so that one hears how it sounds, and how loud
+                    PlaySoundFile("sound_best.wav");
+            }
             else if ((c == 'v' || c == 'V') && net.read)
                 view = details ? view : (view + 1) % Tabs(), details = false, changed = true;
             else if (view >= 3 && !net.knobs.empty() && c >= Up)
@@ -653,6 +696,7 @@ private:
         more.push_back("   [i] info");
         if (view == 0 && !details)
             more.push_back("   [r] rocket");
+        more.push_back(sounds ? "   [s] sound on" : "   [s] sound off");
         if (view >= 3 && !details && !net.knobs.empty())
             more.push_back(view == 3 && graphics ? "   [←→] knob  [↑↓] turn" : "   [↑↓] knob  [←→] turn");
         for (const std::string& part : more)
@@ -2218,6 +2262,11 @@ private:
     std::atomic<char> pending{ 0 };
     std::atomic<bool> dirty{ false };
     bool closing = false;
+    bool sounds = false;              // off, unless PNAM_SOUND=1 or the key s
+    bool wasRunning = false;          // the end is heard only by those who were there before it
+    size_t heardEpoch = 0;            // the last best looked at
+    double heard = 0;                 // the last best that was good enough for a sound, and when
+    std::chrono::steady_clock::time_point heardAt{}, finished{};
     std::vector<std::string> lines;
     std::chrono::steady_clock::time_point opened{};
     std::vector<std::string> frozen;
