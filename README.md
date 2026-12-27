@@ -96,7 +96,7 @@ A static model has no knobs and no hypernetwork: `knobs` becomes `sound`, the sa
 | Key | What it does |
 |---|---|
 | `v` | next view |
-| `r` | in `progress`: the rocket flies along the epochs, towards a black hole with a pedal in it, which comes out and lights up at the end, instead of across the screen |
+| `r` | in `progress`: the rocket flies along the epochs, towards a black hole, out of which a pedal comes at the end, instead of across the screen |
 | `i` | info about the job |
 | `p` | pause and resume |
 | `q` | stop (in `bolt watch`, just closes the screen) |
