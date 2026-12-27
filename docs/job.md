@@ -166,12 +166,17 @@ comparisons, `"initial_weights": "weights.f32"` (optional) takes them from a fil
 | `checkpoint.bin` | at the end of each epoch; internal to Bolt, not part of the contract |
 | `progress.json` | the state, rewritten about twice a second (always whole: written next to it, then renamed) |
 | `command.json` | written by whoever is in control: `{"action": "pause"}` or `{"action": "stop"}` |
+| `bolt.lock` | only while a training runs: a second `bolt train` on the same job is refused (exit code 1) and touches nothing. After a crash the job is free again, even if the file is still there |
 
 `progress.json` keeps the names used by ParaNAM Trainer's worker: `status`, `epoch`, `epochs`, `completed_epoch`,
 `train_batches`, `batches_completed`, `batch_fraction`, `iterations_per_second`, `eta`, `elapsed`, `device_name`, `best_esr`,
 `esr_history`, `export`. With Bolt's job:
 
 - `status`: `running`, `paused`, `stopped`, `completed` or **`failed`**, with `error` (for ParaNAM jobs too).
+- `version`: 1. It changes only if today's readers would misread the file; new keys do not change it. Files written before
+  Bolt had it are the same as version 1.
+- `on_hold`: `true` during a pause from the keyboard (`p`): the process is still there, `status` stays `running` and the file
+  keeps being rewritten.
 - `skipped_steps`: steps thrown away in this run because their gradient was not made of finite numbers (normally 0). After 50
   in a row the training stops with `failed`.
 - `elapsed`: seconds of training, over all the runs that resumed from one another; pauses do not count.
@@ -179,7 +184,8 @@ comparisons, `"initial_weights": "weights.f32"` (optional) takes them from a fil
 - `normalization` (static models only): how much the capture was scaled for the training. The `.nam` already has its level back.
 
 **Pause and stop** are immediate: the half-done epoch is dropped. To stop at the end of an epoch, wait for `completed_epoch`
-before writing the command.
+before writing the command. A command written while the captures are loading is carried out at the first step; one left over from
+before the start is deleted.
 
 **Resuming:** if `checkpoint.bin` is there, training continues from it up to `training.epochs` (the total). `model` and
 `controls` must be the checkpoint's (except `default`, `step` and `index`), otherwise it is an error. Data and recipe may
