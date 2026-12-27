@@ -3,6 +3,7 @@
 //       trains the job (job.json, docs/job.md). Writes next to it: model.pnam (the best one) and checkpoint.bin (at the
 //       end of each epoch); if the checkpoint is already there, resumes from it. Progress in progress.json; command.json
 //       {"action": "pause"|"stop"} stops it (control.h)
+// bolt train INPUT.wav CAPTURE.wav [...]  the same from two WAVs: a static model, in a folder named after the capture (new_job.h)
 // bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]
 //       writes job.json for a folder of captures, or for a ParaNAM Trainer project or dataset (new_job.h)
 // bolt check JOB [--data DIR] [--json]    can the job be trained? All the problems found; does not use the GPU
@@ -722,8 +723,7 @@ public:
         }
         control.Write({ { "status", "completed" }, { "eta", 0 } });
         screen.Close();
-        if (screen)
-            std::printf("Finished. The best model is in %s\n", pnam::Utf8(pnamPath).c_str());
+        std::printf("Finished. The best model is in %s\n", pnam::Utf8(pnamPath).c_str());
     }
 
     // Microseconds per step, since the start of the last epoch
@@ -1005,6 +1005,7 @@ int CheckJob(const pnam::fs::path& path, const pnam::fs::path& dataDir, bool jso
 int Usage()
 {
     std::fprintf(stderr, "usage: bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2]\n"
+                         "       bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1|2] [--name NAME] [--delay SAMPLES] [--full-only] [--16bit]\n"
                          "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]\n"
                          "       bolt check JOB [--data DIR] [--json]\n"
                          "       bolt watch JOB\n"
@@ -1211,10 +1212,10 @@ int Bench(const std::vector<std::string>& args)
 }
 
 // Writes the job of a folder and tells what was chosen
-int NewJob(const std::vector<std::string>& args)
+// The options of bolt new, from args[first] on. false: one is wrong, and it has been said
+bool ReadNewOptions(const std::vector<std::string>& args, size_t first, pnam::NewOptions& options)
 {
-    pnam::NewOptions options;
-    for (size_t i = 1; i < args.size(); i++)
+    for (size_t i = first; i < args.size(); i++)
     {
         const std::string& option = args[i];
         bool* flag = option == "--full-only" ? &options.fullOnly : option == "--16bit" ? &options.half : option == "--force" ? &options.force : nullptr;
@@ -1227,7 +1228,7 @@ int NewJob(const std::vector<std::string>& args)
         {
             std::fprintf(stderr, i + 1 == args.size() && option.starts_with("--") ? "%s: unknown, or its value is missing\n" : "unknown option: %s\n",
                 option.c_str());
-            return Usage();
+            return false;
         }
         const std::string& value = args[++i];
         if (option == "--name")
@@ -1241,13 +1242,21 @@ int NewJob(const std::vector<std::string>& args)
             || (option == "--epochs" && std::stol(digits) == 0))
         {
             std::fprintf(stderr, "%s: invalid value \"%s\"\n", option.c_str(), value.c_str());
-            return Usage();
+            return false;
         }
         if (option == "--epochs")
             options.epochs = std::stoul(digits);
         else
             options.delay = negative ? -std::stol(digits) : std::stol(digits);
     }
+    return true;
+}
+
+int NewJob(const std::vector<std::string>& args)
+{
+    pnam::NewOptions options;
+    if (!ReadNewOptions(args, 1, options))
+        return Usage();
 
     pnam::NewResult made;
     {
@@ -1259,6 +1268,57 @@ int NewJob(const std::vector<std::string>& args)
         std::printf("  %s\n", note.c_str());
     std::printf("\nTo train it: bolt train \"%s\"\n", args[0].c_str());
     return 0;
+}
+
+// bolt train INPUT.wav CAPTURE.wav: makes the job, then args become those of bolt train JOB. Not 0: the exit code
+int TrainPair(std::vector<std::string>& args)
+{
+    std::vector<std::string> training, making;    // options of bolt train, options of bolt new
+    for (size_t i = 2; i < args.size(); i++)
+    {
+        if (args[i] == "--force")    // it would only replace the job, not the model already trained
+        {
+            std::fprintf(stderr, "unknown option: --force\n");
+            return Usage();
+        }
+        const bool gpus = args[i] == "--gpus", epochs = args[i] == "--epochs", value = i + 1 < args.size();
+        if (gpus || epochs)
+            training.push_back(args[i]);
+        if (!gpus)
+            making.push_back(args[i]);
+        if (value && (gpus || epochs || args[i] == "--name" || args[i] == "--delay"))
+        {
+            i++;
+            if (gpus || epochs)
+                training.push_back(args[i]);
+            if (!gpus)
+                making.push_back(args[i]);
+        }
+    }
+    pnam::NewOptions options;
+    if (!ReadNewOptions(making, 0, options))
+        return Usage();
+    try
+    {
+        pnam::NewResult made;
+        {
+            pnam::Loading loading("listening to the capture");
+            made = pnam::JobMaker::MakePair(args[0], args[1], options, std::ref(loading));
+        }
+        std::printf("Job: %s%s\n", pnam::Utf8(made.file).c_str(), made.source.empty() ? " (already there)" : "");
+        for (const std::string& note : made.notes)
+            std::printf("  %s\n", note.c_str());
+        std::fflush(stdout);
+        args = { made.file.parent_path().string() };
+        args.insert(args.end(), training.begin(), training.end());
+        return 0;
+    }
+    catch (const std::exception& e)
+    {
+        std::fflush(stdout);
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return dynamic_cast<const pnam::JobError*>(&e) ? 3 : 1;
+    }
 }
 
 int Eval(const std::vector<std::string>& args)
@@ -1455,6 +1515,9 @@ int main(int argc, char** argv)
     }
     if (args.empty() || args[0].starts_with("--"))
         return Usage();
+    if (command == "train" && args.size() > 1 && !args[1].starts_with("--"))
+        if (const int code = TrainPair(args))
+            return code;
     const pnam::fs::path path = args[0];
 
     pnam::fs::path dataDir, stepsDir, measure, orderPath, modelPath;
