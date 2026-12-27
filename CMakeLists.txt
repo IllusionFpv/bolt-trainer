@@ -41,3 +41,6 @@ target_link_libraries(bolt PRIVATE pnam_core)
 target_compile_definitions(bolt PRIVATE BOLT_VERSION="${PROJECT_VERSION}")
 # next to the program: the stimulus for the loudness in the metadata
 configure_file(resources/loudness_input.wav ${CMAKE_CURRENT_BINARY_DIR}/loudness_input.wav COPYONLY)
+# and the sounds of the screen
+configure_file(resources/sound_best.wav ${CMAKE_CURRENT_BINARY_DIR}/sound_best.wav COPYONLY)
+configure_file(resources/sound_finished.wav ${CMAKE_CURRENT_BINARY_DIR}/sound_finished.wav COPYONLY)

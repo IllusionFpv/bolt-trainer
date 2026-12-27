@@ -1478,6 +1478,7 @@ int Inspect(const std::string& command, const std::vector<std::string>& args, co
 int main(int argc, char** argv)
 {
     std::vector<std::string> args(argv + 1, argv + argc);
+    pnam::SoundFolder() = pnam::fs::path(argv[0]).parent_path();
     if (args.empty())
         return Usage();
     if (args[0] == "--version")

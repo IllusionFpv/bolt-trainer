@@ -30,6 +30,7 @@ def main() -> None:
     build = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build"
     system, program = ("windows", "bolt.exe") if sys.platform == "win32" else ("linux", "bolt")
     files = {program: build / program, "loudness_input.wav": ROOT / "resources/loudness_input.wav",
+             "sound_best.wav": ROOT / "resources/sound_best.wav", "sound_finished.wav": ROOT / "resources/sound_finished.wav",
              "LICENSE.txt": ROOT / "LICENSE", "THIRD_PARTY.md": ROOT / "THIRD_PARTY.md", "README.md": ROOT / "README.md",
              "docs/job.md": ROOT / "docs/job.md"}
     for name, path in LICENSES.items():
