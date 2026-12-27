@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Linux: build and all the tests, training included, on Mesa's software Vulkan (the runners have no GPU).
-# Linux zip: built on an older Ubuntu, so that it also runs on systems that are not recent; the tests run on the program unzipped.
+# Linux zip: built on an older Ubuntu, so that it also runs on systems that are not recent; the tests run on the program unzipped. The
+# software Vulkan of that Ubuntu is slow (the trainings took from 9 to more than 25 minutes): there only a short training, the others on a
+# recent one, with the same zip.
 # Windows: build, the tests that need no GPU, and the zip to download (in the artifacts of the run).
 name: CI
 
@@ -83,13 +85,35 @@ jobs:
         run: python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt"
       - name: bolt new
         run: python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --new
-      - name: Training, pause, resume, errors
-        run: python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --train
+      - name: A short training
+        run: |
+          grep -m1 "model name" /proc/cpuinfo
+          python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --train --short
       - uses: actions/upload-artifact@v7
         with:
           name: bolt-linux-x64
           path: build/bolt-linux-x64.zip
           if-no-files-found: error
+
+  linux-zip-training:
+    name: Linux, training with the zip
+    needs: linux-zip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libvulkan1 mesa-vulkan-drivers
+      - uses: actions/download-artifact@v8
+        with:
+          name: bolt-linux-x64
+          path: build
+      - name: Unzip
+        run: unzip -q build/bolt-linux-x64.zip -d "$RUNNER_TEMP/zip"
+      - name: Training, pause, resume, errors
+        run: python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --train
 
   windows:
     name: Windows, with the zip
