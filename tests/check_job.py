@@ -321,6 +321,9 @@ def evaluating(exe, test, folder: Path, keep=None) -> None:
             test(f"eval {size}: {x['file']} like PyTorch", len(values) == len(expected) and all(close), (values, expected))
     r, text = table("full", folder)
     test("eval: only the validations", text.count(b"\r\n") == 3 and b"train" not in text, text)
+    r = subprocess.run([str(Path(exe).resolve()), "eval", str(model.resolve()), str(folder.resolve()), "--csv", "bare.csv", "--size", "full"],
+                       cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    test("eval: --csv without a folder", r.returncode == 0 and (folder / "bare.csv").is_file() and (folder / "bare.csv").read_bytes() == text, r.stderr)
     one = copy.deepcopy(payload)
     one["config"]["submodels"] = one["config"]["submodels"][:1]
     model.write_text(json.dumps(one), "utf-8")

@@ -16,7 +16,8 @@ namespace pnam
 // Writes to a file next to it and then renames it: a reader never sees a half-written file
 inline void WriteAtomic(const fs::path& path, const std::string& bytes)
 {
-    fs::create_directories(path.parent_path());
+    if (path.has_parent_path())
+        fs::create_directories(path.parent_path());
     fs::path temp = path;
     temp += ".tmp";
     {
