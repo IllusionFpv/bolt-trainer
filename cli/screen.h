@@ -1094,12 +1094,13 @@ private:
             const double flash = age < Fall ? 0 : std::clamp(1 - (age - Fall) / 1.6, 0.0, 1.0);
             const double closed = std::clamp((age - Fall - Outside) / Closing, 0.0, 1.0);    // it closes behind the pedal
             if (closed < 1)
-                Hole(canvas, hole, middle, Scale, clock + std::max(age, 0.0), std::max(flash, closed), 1 - closed * closed);
+                Hole(canvas, hole, middle, clock + std::max(age, 0.0), std::max(flash, 0.6 * closed), 1 - closed * closed);
             if (flash > 0)
                 Flash(canvas, hole, middle, Scale, flash);
-            double out = std::clamp((age - Fall - 0.5) / (Outside - 0.5), 0.0, 1.0);    // the pedal: 0 = in the hole, 1 = out of it
+            double out = std::clamp((age - Fall - 0.4) / (Outside - 0.4), 0.0, 1.0);    // the pedal: it comes towards us, out of the hole
             out = out * out * (3 - 2 * out);
-            Pedal(canvas, hole - (int)std::lround(out * (HoleRadius * Scale + 40)), middle + (int)std::lround(out * 6), 3 + out, state);
+            if (out > 0)
+                Pedal(canvas, hole, middle + (int)std::lround(out * 6), 4 * out, state);
         }
         const int y = (int)std::lround(height);
         const int frame = (int)(clock * 8) & 1;
@@ -1981,55 +1982,56 @@ private:
     }
 
     static constexpr int HoleRadius = 9;     // of the ring, in blocks
+    static constexpr double HoleCore = 16.5; // the inner circle, in pixels
     static constexpr double Fall = 1.4;      // seconds the rocket takes to disappear
     static constexpr double Outside = 1.9;   // seconds after that, the pedal has come out
     static constexpr double Closing = 0.7;   // seconds the hole then takes to close
 
-    // The rocket's destination: a black hole, in pixel art. A ring of light that turns, and sparks that spiral into it.
-    // open goes from 1 to 0 while it closes
-    static void Hole(sixel::Canvas& canvas, int cx, int cy, int scale, double time, double flash, double open)
+    // The rocket's destination: a black hole, in pixel art. Two arms of glowing matter turn around it and spiral in, hotter towards
+    // the middle; inside there is nothing, not even the stars. flash makes the arms brighter; open goes from 1 to 0 while it closes
+    static void Hole(sixel::Canvas& canvas, int cx, int cy, double time, double flash, double open)
     {
-        const auto block = [&](int i, int j, uint8_t c) { canvas.Rect(cx - scale / 2 + i * scale, cy - scale / 2 + j * scale, scale, scale, c); };
-        for (int j = -HoleRadius - 1; j <= HoleRadius + 1; j++)
-            for (int i = -HoleRadius - 1; i <= HoleRadius + 1; i++)
+        constexpr int Block = 3, Radius = HoleRadius * 4 / Block;
+        constexpr double Core = HoleCore / Block - 0.3;
+        const auto block = [&](int i, int j, uint8_t c) { canvas.Rect(cx - Block / 2 + i * Block, cy - Block / 2 + j * Block, Block, Block, c); };
+        for (int j = -Radius; j <= Radius; j++)
+            for (int i = -Radius; i <= Radius; i++)
             {
-                const double away = std::hypot(i, j) + (HoleRadius + 0.5) * (1 - open), angle = std::atan2(j, i);
-                if (away > HoleRadius + 0.5)
+                const double away = std::hypot(i, j) / std::max(open, 0.01), angle = std::atan2(j, i);
+                if (away > Radius + 0.4)
                     continue;
-                const double wave = 0.5 + 0.5 * std::sin(2 * angle - time * 2.2 + away * 0.7);
-                if (away < 7.4)    // nothing comes out, not even the stars, but for the flash
-                    block(i, j, flash > 0.05 ? sixel::Ramp(sixel::AmberRamp, flash * (away < 6 ? 0.7 : 0.5)) : (uint8_t)sixel::Back);
-                else if (away < 8.4)
-                    block(i, j, sixel::Ramp(sixel::AmberRamp, 0.5 + 0.35 * wave + 0.5 * flash));
-                else
-                    block(i, j, sixel::Ramp(sixel::OrangeRamp, 0.25 + 0.6 * wave + 0.5 * flash));
+                const double arm = 0.5 + 0.5 * std::cos(2 * angle - time * 3 + 5 * std::log(std::max(away, 1.0)));
+                const double heat = std::clamp((Radius - away) / (Radius - Core), 0.0, 1.0);    // 0 at the edge, 1 at the core
+                if (away < Core)
+                    block(i, j, sixel::Back);
+                else if (away < Core + 1)    // the last ring of light, brighter where the arms arrive
+                    block(i, j, sixel::Ramp(arm > 0.75 ? sixel::LightRamp : sixel::AmberRamp, 0.6 + 0.4 * arm + 0.4 * flash));
+                else if (const double glow = arm * arm * (0.45 + 0.75 * heat) + 0.22 * heat + 0.2 * flash * arm; glow > 0.13)
+                    block(i, j, sixel::Ramp(heat > 0.55 && arm > 0.6 ? sixel::AmberRamp : sixel::OrangeRamp, glow));
             }
-        for (int spark = 0; spark < 9; spark++)
-        {
-            const double fall = std::fmod(time * 0.35 + spark * 0.618, 1.0), away = (16 - 8 * fall) * open, angle = spark * 2.4 + fall * fall * 5;
-            block((int)std::lround(away * std::cos(angle)), (int)std::lround(away * std::sin(angle)), sixel::Ramp(sixel::OrangeRamp, 0.2 + 0.7 * fall));
-        }
     }
 
-    // The flash when the rocket has gone in: a horizontal blade of light through the hole, which opens at once and then gets
+    // The flash when the rocket has gone in: a horizontal blade of light out of the hole, to the left, which opens at once and then gets
     // shorter and thinner. strength goes from 1 to 0
     static void Flash(sixel::Canvas& canvas, int cx, int cy, int scale, double strength)
     {
         const double open = std::min((1 - strength) * 8, 1.0), reach = open * (0.15 + 0.85 * strength) * canvas.width * 0.7 / scale;
-        for (int j = -3; j <= 3; j++)
+        for (int j = -2; j <= 2; j++)
             for (int i = -(int)reach; i <= (int)reach; i++)
             {
-                const double along = 1 - std::abs(i) / (reach + 1), thick = 3.4 * strength * along * along + 0.6;    // a thin tip
+                const double along = 1 - std::abs(i) / (reach + 1), thick = 1.8 * strength * along * along + 0.6;    // a thin tip
                 if (std::abs(j) > thick)
                     continue;
                 const double bright = strength * (0.35 + 0.65 * along) * (1 - std::abs(j) / (thick + 1));
                 const int ramp = j == 0 ? sixel::LightRamp : std::abs(j) == 1 ? sixel::AmberRamp : sixel::OrangeRamp;
-                canvas.Rect(cx - scale / 2 + i * scale, cy - scale / 2 + j * scale, scale, scale, sixel::Ramp(ramp, 0.15 + 1.1 * bright));
+                const int x = cx - scale / 2 + i * scale;    // on the right it ends on the inner circle, so that it seems to come from inside
+                const int end = cx + (int)std::lround(std::sqrt(HoleCore * HoleCore - j * j * scale * scale));
+                canvas.Rect(x, cy - scale / 2 + j * scale, std::min(scale, end - x), scale, sixel::Ramp(ramp, 0.15 + 1.1 * bright));
             }
     }
 
-    // In the middle of the black hole, a pedal: dark while the network learns. Its knobs turn with the training (the left one with
-    // all of it, the right one with the epoch). When the rocket has gone in it comes out of the hole, which closes, the switch goes down, the light comes on and it plays
+    // What comes out of the black hole when the rocket has gone in: a pedal, which takes its place. The hole closes, the switch goes
+    // down, the light comes on and it plays
     void Pedal(sixel::Canvas& canvas, int cx, int cy, double size, const State& state)
     {
         static const char* pedal[12] = {
@@ -2075,11 +2077,10 @@ private:
                 }
         // the marks of the knobs, from seven o'clock to five o'clock
         static const int mark[7][2] = { { -1, 1 }, { -1, 0 }, { -1, -1 }, { 0, -1 }, { 1, -1 }, { 1, 0 }, { 1, 1 } };
-        const double total = state.epochs ? Done(state) / state.epochs : 0, part = age >= 0 ? 1 : Done(state) - state.epoch;
         const int centers[2] = { 3, 9 };
         for (int knob = 0; knob < 2; knob++)
         {
-            const int* at = mark[std::clamp((int)std::lround(6 * (knob ? part : total)), 0, 6)];
+            const int* at = mark[on ? (knob ? 4 : 2) : 0];    // they turn up when it comes on
             block(centers[knob], 2, light(0.75)), block(centers[knob] + at[0], 2 + at[1], on ? (uint8_t)sixel::Dark : (uint8_t)sixel::Back);
         }
         if (on)
@@ -2153,12 +2154,11 @@ private:
                     pixels[row][column] = 's';
 
         int x = (int)std::fmod(flown, Wide + Length) - Length;
-        if (onCourse && state.epochs)    // below the curve made of characters, towards a small black hole below the last epoch, with the pedal in it
+        if (onCourse && state.epochs)    // below the curve made of characters, towards a small black hole below the last epoch; then the pedal takes its place
         {
             const int finish = 6 + (int)std::min<size_t>(state.epochs, wide - 14);
             const double age = Arrived(state);
             const bool arrived = age >= 0;
-            const int place = age < 0.8 ? finish : finish >= 16 ? finish - 10 : finish + 10;    // of the pedal: it comes out of the hole
             x = arrived ? Wide : 6 + (int)(std::min(Done(state) / state.epochs, 1.0) * (finish - 6 - 6)) - Length;    // arrived: swallowed
             static const char* pedal[7] = { "BBBBB", "BWBWB", "BWBWB", "BBLBB", "BWWWB", "BBGBB", "BBBBB" };
             for (int row = 0; row < High; row++)
@@ -2166,15 +2166,15 @@ private:
                 {
                     const double away = std::hypot(column - finish, row - 5.5);
                     if (away < 6.2 && age < 1.6)    // then it closes
-                        pixels[row][column] = away < 5 ? '.' : (column + row + (int)(clock * 4)) % 4 ? 'O' : 'Y';
+                        pixels[row][column] = away < 3.2 ? '.' : std::cos(2 * std::atan2(row - 5.5, column - finish) - clock * 3 + 5 * std::log(away)) > 0 ? 'Y' : away < 4.2 ? 'O' : '.';
                 }
             for (int column = 0; column < Wide && arrived && age < 0.8; column++)    // the flash
                 pixels[5][column] = 'Y';
             for (int row = 0; row < 7; row++)
-                for (int column = std::max(place - 2, 0); column < std::min(place + 3, Wide); column++)
+                for (int column = std::max(finish - 2, 0); age >= 0.8 && column < std::min(finish + 3, Wide); column++)
                 {
-                    const char c = pedal[row][column - place + 2];
-                    pixels[row + 2][column] = c != 'L' ? c : age >= 0.8 ? 'Y' : 'K';
+                    const char c = pedal[row][column - finish + 2];
+                    pixels[row + 2][column] = c != 'L' ? c : 'Y';
                 }
         }
         const int y = (int)std::lround(1 + std::sin(clock * 2));    // up and down by one pixel, half a character
