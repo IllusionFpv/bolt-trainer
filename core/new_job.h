@@ -51,6 +51,48 @@ public:
         return std::move(maker.result);
     }
 
+    // bolt train INPUT.wav CAPTURE.wav: the job of a static model, in a folder named after the capture, next to it.
+    // If the job is already there (same files) it is left as it is, and the training goes on from its checkpoint
+    static NewResult MakePair(const fs::path& input, const fs::path& capture, const NewOptions& options, const LoadProgress& progress)
+    {
+        for (const fs::path& file : { input, capture })
+        {
+            Fail(Lower(Utf8(file.extension())) == ".wav", "two WAVs are needed, the input and the capture: " + Utf8(file));
+            Fail(fs::is_regular_file(file), "not found: " + Utf8(file));
+        }
+        Fail(!fs::equivalent(input, capture), "the input and the capture are the same file: " + Utf8(input));
+        const fs::path folder = capture.parent_path() / capture.stem();
+        const bool fresh = !fs::exists(folder);
+        if (!fresh)
+        {
+            Fail(fs::exists(folder / "job.json"), Utf8(folder) + " already exists and is not a Bolt job: rename it, or the capture");
+            Fail(SameFiles(folder, input, capture), Utf8(folder) + " holds the job of other files: rename it, or the capture");
+            Fail(options.name.empty() && !options.delay && !options.fullOnly && !options.half,
+                Utf8(folder) + " already holds this job: only --epochs and --gpus can change (to start again, rename or delete the folder)");
+            NewResult result;
+            result.file = folder / "job.json";
+            return result;
+        }
+
+        fs::create_directory(folder);
+        try
+        {
+            JobMaker maker(folder, options);
+            maker.result.source = "two WAVs";
+            maker.Single(Utf8(fs::proximate(capture, folder)), Utf8(fs::proximate(input, folder)), Utf8(capture.stem()));
+            maker.Listen(progress);
+            Fail(!maker.train.front().mute, "the capture is silent: " + Utf8(capture));
+            maker.Write();
+            return std::move(maker.result);
+        }
+        catch (...)
+        {
+            std::error_code ignored;
+            fs::remove(folder, ignored);    // only if empty
+            throw;
+        }
+    }
+
 private:
     struct Row
     {
@@ -66,6 +108,23 @@ private:
     static constexpr double TrainStart = 10, TrainStop = -9;
     // Peaks below this are silence: under the last bit of a 16-bit file
     static constexpr float Silence = 3.16e-5f;    // -90 dBFS
+
+    // Is the job in this folder the one of these two files?
+    static bool SameFiles(const fs::path& folder, const fs::path& input, const fs::path& capture)
+    {
+        try
+        {
+            const Json job = Parse(folder / "job.json");
+            const Json& data = job.at("data");
+            const fs::path base = folder / fs::u8path(data.at("folder").get<std::string>());
+            const auto same = [&](const Json& name, const fs::path& file) { return fs::equivalent(base / fs::u8path(name.get<std::string>()), file); };
+            return data.at("train").size() == 1 && same(data.at("input"), input) && same(data.at("train")[0].at("file"), capture);
+        }
+        catch (const std::exception&)
+        {
+            return false;    // not a job we wrote, or files that are no longer there
+        }
+    }
 
     JobMaker(const fs::path& path, const NewOptions& options) : options(options)
     {
@@ -177,6 +236,22 @@ private:
         return text == "v" || text == "val" || text == "valid" || text == "validation";
     }
 
+    // A single capture: a static model
+    void Single(const std::string& capture, const std::string& input, const std::string& name)
+    {
+        isStatic = true;
+        Row row;
+        row.file = capture;
+        row.input = input;
+        row.controls = Json::object();
+        row.delay = options.delay;
+        row.stop = TrainStop;    // like ParaNAM Trainer: from the start of the input
+        train = { row };
+        row.start = TrainStop, row.stop = Json();
+        validation = { row };
+        metadata["name"] = name;
+    }
+
     void ReadNames()
     {
         result.source = "file names";
@@ -223,16 +298,7 @@ private:
 
         if (isStatic)
         {
-            Row row;
-            row.file = Utf8(captures.front().file.filename());
-            row.input = Utf8(input.filename());
-            row.controls = Json::object();
-            row.delay = options.delay;
-            row.stop = TrainStop;    // like ParaNAM Trainer: from the start of the input
-            train = { row };
-            row.start = TrainStop, row.stop = Json();
-            validation = { row };
-            metadata["name"] = Utf8(captures.front().file.stem());
+            Single(Utf8(captures.front().file.filename()), Utf8(input.filename()), Utf8(captures.front().file.stem()));
             return;
         }
 

@@ -30,6 +30,11 @@ v1_drive-3_tone-2_mode-fat.wav
 - **A single capture**, with any name, makes a static model: no knobs, a `.nam`. It is trained from the start of the input to 9
   seconds before the end, and validated on those.
 
+**In one go:** `bolt train INPUT.wav CAPTURE.wav` writes the job of a static model and trains it. The job goes in a folder named
+after the capture, next to it (`my-amp.wav` → `my-amp/job.json`, `my-amp/model.nam`); the WAVs stay where they are, so do not move
+one without the other. It takes the options of `bolt new`, except `--force`. The same command again resumes that job, and then only
+`--epochs` and `--gpus` can change. A folder with that name that is something else is never touched: it is an error.
+
 Whatever the source, a capture that never goes above -90 dBFS is trained as `mute`, and is listed: a knob at zero is not always
 silent, so check that it is right. Silent validations are left out. Then the job goes through the same checks as `bolt check`, and
 nothing is written if it cannot be trained. An existing `job.json` is only replaced with `--force`.
@@ -197,6 +202,7 @@ longer be compared.
 | Command | What it does |
 |---|---|
 | `bolt train JOB [--data DIR] [--epochs N] [--gpus 1\|2]` | trains, or resumes if there is a checkpoint |
+| `bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1\|2] [--name NAME] [--delay SAMPLES] [--full-only] [--16bit]` | a static model from two WAVs: makes the job, then trains it |
 | `bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]` | writes the job of a folder of captures |
 | `bolt check JOB [--data DIR] [--json]` | can the job be trained? Lists **all** the reasons why not, without using the GPU |
 | `bolt watch JOB` | follows a training of another process |
