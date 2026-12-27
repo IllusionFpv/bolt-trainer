@@ -97,7 +97,7 @@ A static model has no knobs and no hypernetwork: `knobs` becomes `sound`, the sa
 |---|---|
 | `v` | next view |
 | `r` | in `progress`: the rocket flies along the epochs, towards a black hole, out of which a pedal comes at the end, instead of across the screen |
-| `s` | sounds on or off: one for a new best ESR, one for the end. Off at the start |
+| `s` | sounds on or off: one for a new best ESR, one for the end, and then a short guitar riff. Off at the start |
 | `i` | info about the job |
 | `p` | pause and resume |
 | `q` | stop (in `bolt watch`, just closes the screen) |
@@ -107,7 +107,8 @@ The pictures need a terminal with sixel images, such as a recent Windows Termina
 drawn with characters. When the output goes to a file, plain lines are printed instead. `PNAM_SCREEN=0` turns the screen off,
 `PNAM_SIXEL=0/1` chooses characters or images, `PNAM_VIEW=0..4` sets the starting view,
 `PNAM_ROCKET=1` starts with the rocket along the epochs, `PNAM_SOUND=1` with the sounds on. A new best is only heard if it is at least
-5% better than the last one heard, and at most every 20 seconds. On Linux the sounds need `paplay`, `pw-play` or `aplay`.
+5% better than the last one heard, and at most every 20 seconds. With the sounds on, `bolt train` closes about
+5 seconds after the end, when the riff is over. On Linux the sounds need `paplay`, `pw-play` or `aplay`.
 
 ## Building
 
@@ -121,7 +122,7 @@ You need the Vulkan SDK. After cloning: `git submodule update --init --recursive
   If the SDK does not include the loader, point to the system one: `-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so.1`.
 
 `loudness_input.wav`, next to the program, is needed for the loudness metadata: move it together with the program. The sounds of the
-screen, `sound_best.wav` and `sound_finished.wav`, are there too; you can put your own in their place.
+screen, `sound_best.wav`, `sound_finished.wav` and `sound_riff.wav`, are there too; you can put your own in their place.
 
 ## How it is made
 
