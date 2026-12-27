@@ -8,6 +8,7 @@ with a `job.json` and the WAVs, and writes a `.pnam` or a `.nam`. Job format, ou
 Vulkan should work but have not been tried. The job format may still gain keys. Listen to a model before you rely on it.
 
 ```
+bolt train INPUT.wav CAPTURE.wav        # a model of one capture (.nam), in one go
 bolt new FOLDER                         # writes the job for a folder of captures
 bolt train JOB [--data WAV_FOLDER] [--epochs 100] [--gpus 2]
 bolt check JOB [--json]                 # can it be trained? all the problems found, without a GPU
@@ -41,7 +42,13 @@ bolt new my-pedal        # finds the knobs, sets some captures aside for validat
 bolt train my-pedal      # writes my-pedal/model.pnam
 ```
 
-**A single capture**, next to `input.wav`, makes a static model instead: no knobs, an ordinary `model.nam`. Same commands.
+**A single capture** makes a static model: no knobs, an ordinary `.nam`. One command is enough:
+
+```
+bolt train input.wav my-amp.wav      # writes my-amp/model.nam
+```
+
+Run it again to go on after a stop, or with a higher `--epochs` to train longer.
 
 If you captured with ParaNAM Trainer, point `bolt new` at the project folder instead: nothing to rename, and delays are already
 measured, and a Linear Volume keeps its measured curve. Tried on a real project: a fuzz recorded with its Tone, Sustain and Volume.

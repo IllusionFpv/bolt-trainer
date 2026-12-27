@@ -731,6 +731,25 @@ def making(exe) -> Tests:
                  and job["training"]["loss"] == {"waveform": "mse", "spectral_weight": 0.0005} and job["training"]["epochs"] == 3, job["training"])
             test("new: static, the check agrees", run(exe, "check", one).returncode == 0)
 
+        # two WAVs in one go: here only what is refused, before the GPU is needed
+        pair = root / "pair"
+        wav(pair / "input.wav", 1)
+        wav(pair / "amp.wav", 0.4)
+        wav(pair / "quiet.wav", 0)
+        (pair / "taken").mkdir()
+        (pair / "taken" / "mine.txt").write_text("x", "utf-8")
+        wav(pair / "taken.wav", 0.4)
+        for name, words, code, args in (
+                ("missing capture", ["not found", "none.wav"], 3, ("input.wav", "none.wav")), ("not a WAV", ["two WAVs"], 3, ("input.wav", "taken")),
+                ("the same file", ["same file"], 3, ("input.wav", "input.wav")), ("silent", ["silent"], 3, ("input.wav", "quiet.wav")),
+                ("folder of someone else", ["not a Bolt job"], 3, ("input.wav", "taken.wav")),
+                ("wrong option", ["--data"], 2, ("input.wav", "amp.wav", "--data", ".")), ("no --force", ["--force"], 2, ("input.wav", "amp.wav", "--force")),
+                ("missing value", ["--epochs"], 2, ("input.wav", "amp.wav", "--epochs")), ("three files", ["unknown option"], 2, ("input.wav", "amp.wav", "quiet.wav"))):
+            r = run(exe, "train", *(pair / a if a.endswith(".wav") or a == "taken" else a for a in args))
+            test(f"two WAVs: {name}", r.returncode == code and all(w in r.stderr for w in words), r.stdout + r.stderr)
+        test("two WAVs: nothing left behind", sorted(f.name for f in pair.iterdir()) == ["amp.wav", "input.wav", "quiet.wav", "taken", "taken.wav"]
+             and [f.name for f in (pair / "taken").iterdir()] == ["mine.txt"], list(pair.iterdir()))
+
         def broken(name, words, files, *args):
             folder = root / name
             for file, seconds in files.items():
@@ -1034,6 +1053,29 @@ def training(exe) -> Tests:
             told = payload.get("metadata", {}).get("training", {})
             test(f"static: {size} only", payload.get("architecture") == "WaveNet" and len(payload["weights"]) == count and told["a2_flavor"] == size
                  and "loudness" in payload["metadata"] and [k for k in told if k.startswith("validation_esr_")] == [f"validation_esr_{size}"], r.stderr or told)
+
+        # two WAVs in one go, in different folders and with a space in the name; then again, to go on
+        pair, away = Path(tmp) / "pair", Path(tmp) / "inputs"
+        pair.mkdir(), away.mkdir()
+        source = Path(tmp) / "static" / "data"
+        for name, target in (("input", away / "input.wav"), ("a", pair / "My amp.wav"), ("b", pair / "other.wav")):
+            with wave.open(str(source / f"{name}.wav")) as w:
+                samples = array.array("h", w.readframes(w.getnframes()))
+            write_wav(target, [v / 32000 for v in samples], times=10)  # 15 s: the last 9 are the validation
+        both = away / "input.wav", pair / "My amp.wav"
+        folder = pair / "My amp"
+        state = lambda: json.loads((folder / "progress.json").read_text("utf-8"))
+        r = run(exe, "train", *both, "--epochs", 1, "--name", "Amp", "--16bit")
+        made = json.loads((folder / "model.nam").read_text("utf-8")) if r.returncode == 0 else {}
+        test("two WAVs: trained", made.get("architecture") == "SlimmableContainer" and made["metadata"]["name"] == "Amp" and state()["completed_epoch"] == 1
+             and "model.nam" in r.stdout.splitlines()[-1], r.stdout + r.stderr)
+        test("two WAVs: only its folder is new", sorted(f.name for f in pair.iterdir()) == ["My amp", "My amp.wav", "other.wav"], list(pair.iterdir()))
+        r = run(exe, *both, "--epochs", 2)  # without "train" too
+        test("two WAVs: again, it goes on", r.returncode == 0 and "Resumed from epoch 1" in r.stdout and state()["completed_epoch"] == 2, r.stdout + r.stderr)
+        r = run(exe, "train", *both, "--delay", 3)
+        test("two WAVs: the job cannot change", r.returncode == 3 and "only --epochs" in r.stderr, r.stderr)
+        r = run(exe, "train", pair / "other.wav", both[1])
+        test("two WAVs: other input", r.returncode == 3 and "other files" in r.stderr and state()["completed_epoch"] == 2, r.stderr)
 
         r = run(exe, "bench", "--seconds", "0")
         test("bench, wrong option", r.returncode == 2 and "--seconds" in r.stderr, r.stderr)
