@@ -65,7 +65,7 @@ validation, pause and resume. Steps whose gradient is not finite are skipped. An
 
 ```
                   32-bit    16-bit
-Full + Lite        125.3     184.2   (+47%)
+Full + Lite        128.7     190.4   (+48%)
 Full               174.2     271.4   (+56%)
 Lite               462.8     592.4   (+28%)
 ```
@@ -92,6 +92,11 @@ A static model has no knobs and no hypernetwork: `knobs` becomes `sound`, the sa
 | ![The weights view](docs/images/weights.gif) | ![The map view](docs/images/map.gif) |
 | **`knobs`** | **`net`** |
 | ![The knobs view](docs/images/knobs.gif) | ![The net view](docs/images/net.gif) |
+
+With `r` the rocket flies along the epochs. At the end the black hole swallows it, and a pedal comes out (here the last epochs go by faster
+than they did):
+
+![The end of a training: the rocket falls into the black hole and a pedal comes out](docs/images/finish.gif)
 
 | Key | What it does |
 |---|---|
