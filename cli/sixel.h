@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -119,6 +120,30 @@ public:
         const double u = 1 - t, middle = (x0 + x1) / 2;
         x = u * u * u * x0 + 3 * u * u * t * middle + 3 * u * t * t * middle + t * t * t * x1;
         y = u * u * u * y0 + 3 * u * u * t * y0 + 3 * u * t * t * y1 + t * t * t * y1;
+    }
+
+    // Small text, 5x7 dots of the given size: only the characters of "Full 0.00123" and "Lite 0.00123"
+    static constexpr int TextStep = 6, TextHeight = 7;
+    void Text(int x, int y, const std::string& text, int size, uint8_t c)
+    {
+        static const char* known = "0123456789.FuLite";
+        static const uint8_t dots[][TextHeight] = {    // a row per byte, the leftmost dot is 16
+            { 14, 17, 19, 21, 25, 17, 14 }, { 4, 12, 4, 4, 4, 4, 14 }, { 14, 17, 1, 2, 4, 8, 31 }, { 31, 2, 4, 2, 1, 17, 14 },
+            { 2, 6, 10, 18, 31, 2, 2 }, { 31, 16, 30, 1, 1, 17, 14 }, { 6, 8, 16, 30, 17, 17, 14 }, { 31, 1, 2, 4, 8, 8, 8 },
+            { 14, 17, 17, 14, 17, 17, 14 }, { 14, 17, 17, 15, 1, 2, 12 }, { 0, 0, 0, 0, 0, 12, 12 }, { 31, 16, 16, 30, 16, 16, 16 },
+            { 0, 0, 17, 17, 17, 19, 13 }, { 16, 16, 16, 16, 16, 16, 31 }, { 4, 0, 12, 4, 4, 4, 14 }, { 8, 8, 28, 8, 8, 9, 6 },
+            { 0, 0, 14, 17, 31, 16, 14 } };
+        static const uint8_t l[TextHeight] = { 12, 4, 4, 4, 4, 4, 14 };
+        for (const char letter : text)
+        {
+            const char* at = letter ? std::strchr(known, letter) : nullptr;
+            if (const uint8_t* rows = letter == 'l' ? l : at ? dots[at - known] : nullptr)
+                for (int row = 0; row < TextHeight; row++)
+                    for (int dot = 0; dot < 5; dot++)
+                        if (rows[row] >> (4 - dot) & 1)
+                            Rect(x + dot * size, y + row * size, size, size, c);
+            x += TextStep * size;
+        }
     }
 
     // Lights a pixel: within the same ramp the stronger one wins
