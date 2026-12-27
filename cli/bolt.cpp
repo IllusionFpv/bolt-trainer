@@ -208,6 +208,13 @@ public:
         }
         if (!quiet && (!job.active[0] || !job.active[1]))
             std::printf("Training only %s\n", job.active[1] ? "Full" : "Lite");
+        // Lite and Full together, if the GPU can keep them in one buffer; otherwise, or alone, each one on its own
+        if (job.active[0] && job.active[1] && !second && pnam::GpuPair<3, 8>::Fits(device, job.batch, job.frames))
+        {
+            both = std::make_unique<pnam::GpuPair<3, 8>>(device, job.batch, job.frames, job.headScale[0], job.headScale[1], job.half);
+            both->SetData(data.values.data(), data.values.size());
+            return;
+        }
         if (job.active[0])
         {
             lite = std::make_unique<pnam::GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half);
@@ -259,29 +266,44 @@ public:
             job.isStatic && !job.native ? (double)epoch : std::floor((double)updates / job.audioStepSize));
         const double hyper = job.hyperRate * std::pow(job.hyperGamma, std::floor((double)updates / job.hyperStepSize));
 
+        const double spectral = capture.synthetic ? 0.0 : job.mrstftWeight;
+        const Vector* weights[2] = {};
+        Vector gradient[2];
+        const auto t0 = std::chrono::steady_clock::now();
+        for (size_t side = 0; side < 2; side++)
+            if (job.active[side])
+            {
+                weights[side] = &job.branches[side].Forward(capture.controls);
+                gradient[side].resize(weights[side]->size());
+            }
+        conditioner += Micro(t0);
+
+        if (both)
+            both->Step(*weights[0], *weights[1], starts.data(), { capture.mseScale, spectral, capture.emphScale, job.preEmphasis, shift },
+                gradient[0], gradient[1], c);
+        else
+        {
+            auto step = [&](size_t side, auto& network, auto& parts)
+                {
+                    if (!job.active[side])
+                        return;
+                    if (second)
+                        Split(parts, network->times, *weights[side], starts, shift, capture, spectral, gradient[side], c);
+                    else
+                        network->Step(*weights[side], starts.data(), shift, capture.mseScale, spectral, gradient[side], c, capture.emphScale, job.preEmphasis);
+                };
+            step(0, lite, liteParts);
+            step(1, full, fullParts);
+        }
+
         for (size_t side = 0; side < 2; side++)
         {
             if (!job.active[side])
                 continue;
             pnam::Branch& branch = job.branches[side];
-            auto t0 = std::chrono::steady_clock::now();
-            const Vector& weights = branch.Forward(capture.controls);
-            conditioner += Micro(t0);
-            Vector gradient(weights.size());
-            const double spectral = capture.synthetic ? 0.0 : job.mrstftWeight;
-
-            if (second && side == 0)
-                Split(liteParts, lite->times, weights, starts, shift, capture, spectral, gradient, c);
-            else if (second)
-                Split(fullParts, full->times, weights, starts, shift, capture, spectral, gradient, c);
-            else if (side == 0)
-                lite->Step(weights, starts.data(), shift, capture.mseScale, spectral, gradient, c, capture.emphScale, job.preEmphasis);
-            else
-                full->Step(weights, starts.data(), shift, capture.mseScale, spectral, gradient, c, capture.emphScale, job.preEmphasis);
-
-            t0 = std::chrono::steady_clock::now();
-            perBranch[side] = branch.Backward(gradient);
-            conditioner += Micro(t0);
+            const auto t2 = std::chrono::steady_clock::now();
+            perBranch[side] = branch.Backward(gradient[side]);
+            conditioner += Micro(t2);
             for (size_t i = 0; i < branch.params.size(); i++)
             {
                 params.push_back(&branch.params[i]);
@@ -361,9 +383,9 @@ public:
                     for (size_t w = 0; w < job.batch; w++)
                         starts[w] = data.inputs[c] + std::min(first + w * job.frames, (length - 1) / job.frames * job.frames);
                     if (side == 0)
-                        lite->Predict(weights, starts.data(), outputs.data());
+                        Lite().Predict(weights, starts.data(), outputs.data());
                     else
-                        full->Predict(weights, starts.data(), outputs.data());
+                        Full().Predict(weights, starts.data(), outputs.data());
 
                     for (size_t i = 0; i < job.batch * job.frames && first + i < length; i++)
                     {
@@ -392,9 +414,9 @@ public:
                 std::copy_n(padded.begin() + at, window, inputs.begin() + w * window);
             }
             if (side == 0)
-                lite->Forward(weights, inputs.data(), outputs.data());
+                Lite().Forward(weights, inputs.data(), outputs.data());
             else
-                full->Forward(weights, inputs.data(), outputs.data());
+                Full().Forward(weights, inputs.data(), outputs.data());
             std::copy_n(outputs.begin(), std::min(outputs.size(), x.size() - first), result.begin() + first);
         }
         return result;
@@ -697,7 +719,8 @@ public:
                 std::fflush(stdout);
             }
             else
-                conditioner = optimizer = 0, lite ? (void)(lite->times = {}) : void(), full ? (void)(full->times = {}) : void();
+                conditioner = optimizer = 0, lite ? (void)(lite->times = {}) : void(), full ? (void)(full->times = {}) : void(),
+                    both ? (void)(both->times = {}) : void();
             control.Epoch(epoch, job.active[1] ? pnam::Json(esrFull) : pnam::Json(), job.active[0] ? pnam::Json(esrLite) : pnam::Json(),
                 best[primary].esr);
             const double seconds = std::chrono::duration<double>(end - begin).count();
@@ -738,6 +761,8 @@ public:
                     t.record / steps, t.submit / steps, t.gpu / steps, t.read / steps);
                 t = {};
             };
+        if (both)
+            print("Lite + Full", both->times);
         if (lite)
             print("Lite", lite->times);
         if (full)
@@ -780,6 +805,10 @@ private:
     Data data;
     gpugrad::GpuDevice device;
     std::unique_ptr<gpugrad::GpuDevice> second;
+    pnam::GpuA2<3>& Lite() { return both ? both->GetFirst() : *lite; }
+    pnam::GpuA2<8>& Full() { return both ? both->GetSecond() : *full; }
+
+    std::unique_ptr<pnam::GpuPair<3, 8>> both;    // or lite and full
     std::unique_ptr<pnam::GpuA2<3>> lite;
     std::unique_ptr<pnam::GpuA2<8>> full;
     std::unique_ptr<pnam::GpuA2<3>> liteParts[2];
