@@ -2168,7 +2168,7 @@ private:
                     if (away < 6.2 && age < 1.6)    // then it closes
                         pixels[row][column] = away < 3.2 ? '.' : std::cos(2 * std::atan2(row - 5.5, column - finish) - clock * 3 + 5 * std::log(away)) > 0 ? 'Y' : away < 4.2 ? 'O' : '.';
                 }
-            for (int column = 0; column < Wide && arrived && age < 0.8; column++)    // the flash
+            for (int column = 0; column < std::min(finish + 4, Wide) && arrived && age < 0.8; column++)    // the flash, up to the inner circle
                 pixels[5][column] = 'Y';
             for (int row = 0; row < 7; row++)
                 for (int column = std::max(finish - 2, 0); age >= 0.8 && column < std::min(finish + 3, Wide); column++)
