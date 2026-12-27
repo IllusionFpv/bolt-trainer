@@ -119,7 +119,7 @@ You need the Vulkan SDK. After cloning: `git submodule update --init --recursive
 - `core/hypernet.h`: hypernetwork and Adam. `core/bolt_job.h`: `job.json`, its checks, model structure and initial weights.
   `core/new_job.h`: `bolt new`.
   `core/job.h`: captures, WAVs and ParaNAM Trainer's job. `core/export.h`: `.pnam`, `.nam`, loudness and gain, checkpoint.
-  `core/control.h`: progress and commands (`progress.json`, `command.json`).
+  `core/control.h`: progress and commands (`progress.json`, `command.json`). `core/lock.h`: one training at a time per job.
 - `deps/cpugrad`: a fork of cpugrad, branch `pnam`. Differences from the original: spectral convergence in the MRSTFT (three
   more kernels), waveform loss, 16-bit activations. How to bring in Mike's updates: [docs/cpugrad.md](docs/cpugrad.md).
 
