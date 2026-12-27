@@ -208,7 +208,7 @@ public:
 
     ~Screen()
     {
-        Close();
+        Close(false);
 #ifndef _WIN32
         if (keys)
             tcsetattr(STDIN_FILENO, TCSANOW, &before);
@@ -257,8 +257,9 @@ public:
         }
     }
 
-    // Stops the drawing and leaves the last screen; after this, normal output is fine
-    void Close()
+    // Stops the drawing and leaves the last screen; after this, normal output is fine. listen: if the training has just finished, and
+    // the sounds are on, it waits for them
+    void Close(bool listen = true)
     {
         if (!painter.joinable())
             return;
@@ -266,8 +267,16 @@ public:
         painter.join();
         closing = true;
         Write(Compose() + Show());
-        if (Sounds(last); finished != std::chrono::steady_clock::time_point{})    // the program is about to end: let it be heard
-            std::this_thread::sleep_until(finished + std::chrono::milliseconds(2800));
+        if (!listen)
+            return;
+        Sounds(last);
+        if (riffAt != std::chrono::steady_clock::time_point{})
+        {
+            riffAt = std::min(riffAt, finished + Bang);    // the pedal is already lit
+            std::this_thread::sleep_until(riffAt);
+            Sounds(last);
+            std::this_thread::sleep_for(std::chrono::milliseconds(3600));
+        }
     }
 
 private:
@@ -296,7 +305,17 @@ private:
         {
             wasRunning = false;
             if (sounds)
+            {
                 finished = now, PlaySoundFile("sound_finished.wav");
+                const bool journey = onCourse && !view && !closing;
+                riffAt = journey ? arrival + std::chrono::milliseconds((int)(1000 * Lit)) : finished + Bang;
+            }
+        }
+        if (riffAt != std::chrono::steady_clock::time_point{} && now >= riffAt)    // the pedal is on: it plays
+        {
+            riffAt = {};
+            if (sounds)
+                PlaySoundFile("sound_riff.wav");
         }
     }
 
@@ -2030,6 +2049,8 @@ private:
     static constexpr double Fall = 1.4;      // seconds the rocket takes to disappear
     static constexpr double Outside = 1.9;   // seconds after that, the pedal has come out
     static constexpr double Closing = 0.7;   // seconds the hole then takes to close
+    static constexpr double Lit = Fall + Outside + Closing + 0.3;    // when the pedal turns on
+    static constexpr std::chrono::milliseconds Bang{ 1900 };         // the sound of the end, up to where it has faded
 
     // The rocket's destination: a black hole, in pixel art. Two arms of glowing matter turn around it and spiral in, hotter towards
     // the middle; inside there is nothing, not even the stars. flash makes the arms brighter; open goes from 1 to 0 while it closes
@@ -2093,7 +2114,7 @@ private:
             ".bbbbbbbbbbb.",
         };
         const double age = Arrived(state), time = clock + std::max(age, 0.0);
-        const bool pressed = age >= Fall + Outside + Closing && age < Fall + Outside + Closing + 0.5, on = age >= Fall + Outside + Closing + 0.3;
+        const bool pressed = age >= Fall + Outside + Closing && age < Fall + Outside + Closing + 0.5, on = age >= Lit;
         const double left = cx - 6.5 * size, top = cy - 6 * size;
         const auto block = [&](double column, double row, uint8_t c)
         {
@@ -2266,7 +2287,7 @@ private:
     bool wasRunning = false;          // the end is heard only by those who were there before it
     size_t heardEpoch = 0;            // the last best looked at
     double heard = 0;                 // the last best that was good enough for a sound, and when
-    std::chrono::steady_clock::time_point heardAt{}, finished{};
+    std::chrono::steady_clock::time_point heardAt{}, finished{}, riffAt{};
     std::vector<std::string> lines;
     std::chrono::steady_clock::time_point opened{};
     std::vector<std::string> frozen;
