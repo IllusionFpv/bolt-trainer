@@ -3,6 +3,7 @@
 // hypernetwork), and the gradients read back. Weights and gradients are flat vectors in the order of .nam files.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -30,22 +31,35 @@ struct StepTimes
     double read = 0;      // gradients read back (CPU)
 };
 
+// The constants written in the recording of a step
+struct StepKey
+{
+    double scale = 0, weight = 0, emph = 0, pre = 0;
+    uint32_t shift = 0;
+    bool operator==(const StepKey&) const = default;
+};
+
 template <int Channels>
 class GpuA2
 {
     using Model = A2<Channels, gpugrad::GpuBackend>;
 
 public:
-    // batch windows of frames output samples (the input of each one has ReceptiveField extra samples)
-    GpuA2(gpugrad::GpuDevice& device, size_t batch, size_t frames, float headScale, bool half = false) :
+    // batch windows of frames output samples (the input of each one has ReceptiveField extra samples). shared: the memory of a
+    // GpuPair, together with the other network
+    GpuA2(gpugrad::GpuDevice& device, size_t batch, size_t frames, float headScale, bool half = false,
+        std::shared_ptr<gpugrad::GpuTrainingContext> shared = nullptr) :
         batch(batch),
         frames(frames),
         count(WeightCount()),
-        context(device, batch, 2 * count + 4096, ArenaFloats(batch, frames + ReceptiveField))
+        owner(shared ? shared : std::make_shared<gpugrad::GpuTrainingContext>(device, batch, ParameterFloats(), ArenaFloats(batch, frames + ReceptiveField))),
+        context(*owner),
+        firstBlock(context.GetGradientBlocks().size())
     {
         model.SetHeadScale(headScale);
         context.SetHalfMemory(half);    // 16-bit activations and layer gradients
         model.SetTrainingContext(&context);
+        endBlock = context.GetGradientBlocks().size();
 
         if (model.GetReceptiveField() != ReceptiveField)
             throw std::runtime_error("unexpected receptive field");
@@ -65,6 +79,17 @@ public:
     }
 
     size_t NumWeights() const { return count; }
+
+    // The memory one network needs, in floats
+    static size_t ParameterFloats() { return 2 * WeightCount() + 4096; }
+
+    // Like MakeA2GpuTrainer in nam-cpu-trainer, plus our own buffers and the partial gradients of the weights
+    static size_t ArenaFloats(size_t batch, size_t windowSamples)
+    {
+        const size_t perWindow = ((3 * 23) + 8) * Channels * (windowSamples + 16) + 4 * (windowSamples + 16);
+        return perWindow * batch + gpugrad::MaxWeightGradientFloats(batch, windowSamples, WeightCount())
+            + gpugrad::GpuMrStftLoss::ArenaFloats(batch, windowSamples - ReceptiveField, true);
+    }
 
     // inputs: batch * (frames + ReceptiveField); outputs: batch * frames
     void Forward(std::span<const float> weights, const float* inputs, float* outputs)
@@ -140,13 +165,7 @@ public:
             const Clock::time_point ready = Clock::now();
             times.write += micro(start, ready);
             context.Begin();
-            RecordForward();
-
-            RecordWaveform(targetShift, mseScale, emphScale, pre);
-
-            RecordSpectral(mrstftWeight, targetShift);
-
-            model.Backward(input, dOutput, dInput);
+            RecordStep(key);
             context.RecordDownloadParameters();
             const Clock::time_point built = Clock::now();
             times.record += micro(ready, built);
@@ -257,13 +276,20 @@ public:
     }
 
 private:
-    struct Key
-    {
-        double scale = 0, weight = 0, emph = 0, pre = 0;
-        uint32_t shift = 0;
-        bool operator==(const Key&) const = default;
-    };
+    template <int, int>
+    friend class GpuPair;
+
+    using Key = StepKey;
     std::vector<Key> keys;    // constants recorded in each slot
+
+    // Everything the GPU does in a step, but the download of the gradients
+    void RecordStep(const Key& key)
+    {
+        RecordForward();
+        RecordWaveform(key.shift, key.scale, key.emph, key.pre);
+        RecordSpectral(key.weight, key.shift);
+        model.Backward(input, dOutput, dInput);
+    }
 
     // MSE (or ESR) averaged over the whole batch
     void RecordWaveform(uint32_t targetShift, double mseScale, double emphScale, double pre)
@@ -337,14 +363,6 @@ private:
         return probe.GetNumWeights();
     }
 
-    // Like MakeA2GpuTrainer in nam-cpu-trainer, plus our own buffers and the partial gradients of the weights
-    static size_t ArenaFloats(size_t batch, size_t windowSamples)
-    {
-        const size_t perWindow = ((3 * 23) + 8) * Channels * (windowSamples + 16) + 4 * (windowSamples + 16);
-        return perWindow * batch + gpugrad::MaxWeightGradientFloats(batch, windowSamples, WeightCount())
-            + gpugrad::GpuMrStftLoss::ArenaFloats(batch, windowSamples - ReceptiveField, true);
-    }
-
     // The order of the weights in GPU memory is not the .nam one: we write the indices as weights and look at where they
     // ended up (13 thousand, exact in float). Gradients have the same layout as the weights.
     void BuildWeightMap()
@@ -356,12 +374,18 @@ private:
         auto it = indices.begin();
         model.SetWeights(it);
 
-        for (const gpugrad::GradientBlock& block : context.GetGradientBlocks())
+        for (const gpugrad::GradientBlock& block : Blocks())
             for (size_t i = 0; i < block.weights.count; i++)
                 map.push_back((size_t)block.weights.host[i]);
 
         if (map.size() != count)
             throw std::runtime_error("gradient blocks do not match the weights");
+    }
+
+    // Those of this network: in a shared memory there are also the other's
+    std::span<const gpugrad::GradientBlock> Blocks() const
+    {
+        return std::span(context.GetGradientBlocks()).subspan(firstBlock, endBlock - firstBlock);
     }
 
     void SetWeights(std::span<const float> weights)
@@ -370,7 +394,7 @@ private:
             throw std::runtime_error("wrong number of weights");
 
         size_t next = 0;
-        for (const gpugrad::GradientBlock& block : context.GetGradientBlocks())
+        for (const gpugrad::GradientBlock& block : Blocks())
             for (size_t i = 0; i < block.weights.count; i++)
                 block.weights.host[i] = weights[map[next++]];
 
@@ -380,18 +404,115 @@ private:
     void ReadGradient(std::span<float> gradient)
     {
         size_t next = 0;
-        for (const gpugrad::GradientBlock& block : context.GetGradientBlocks())
+        for (const gpugrad::GradientBlock& block : Blocks())
             for (size_t i = 0; i < block.dWeights.count; i++)
                 gradient[map[next++]] = block.dWeights.host[i];
     }
 
     size_t batch, frames, count;
     Model model;
-    gpugrad::GpuTrainingContext context;
+    std::shared_ptr<gpugrad::GpuTrainingContext> owner;
+    gpugrad::GpuTrainingContext& context;
+    size_t firstBlock, endBlock = 0;
     gpugrad::GpuSpan<1> input, output, dOutput, dInput;
     std::vector<size_t> map;
     std::unique_ptr<gpugrad::GpuMrStftLoss> mrStft;
     std::vector<uint32_t> offsets;
     uint32_t offsetsTable = 0;
+};
+
+// Two networks trained on the same windows, in a single submission: one wait instead of two. They share memory and data; the results
+// are the same as with two separate ones
+template <int First, int Second>
+class GpuPair
+{
+public:
+    // Does it all fit in one buffer of this device?
+    static bool Fits(const gpugrad::GpuDevice& device, size_t batch, size_t frames)
+    {
+        // a block of parameters starts on 4 floats or where a uniform buffer can start
+        const size_t alignment = std::max<size_t>(4, device.GetUniformOffsetAlignment() / sizeof(float));
+        return (Parameters() * alignment + 16 + Arena(batch, frames)) * sizeof(float) <= device.GetMaxBufferBytes();
+    }
+
+    GpuPair(gpugrad::GpuDevice& device, size_t batch, size_t frames, float firstHeadScale, float secondHeadScale, bool half) :
+        context(std::make_shared<gpugrad::GpuTrainingContext>(device, batch, Parameters(), Arena(batch, frames))),
+        first(std::make_unique<GpuA2<First>>(device, batch, frames, firstHeadScale, half, context)),
+        second(std::make_unique<GpuA2<Second>>(device, batch, frames, secondHeadScale, half, context))
+    {
+    }
+
+    void SetData(const float* values, size_t numSamples)
+    {
+        keys.clear();
+        first->SetData(values, numSamples);
+    }
+
+    // Like GpuA2::Step(), for both
+    void Step(std::span<const float> firstWeights, std::span<const float> secondWeights, const size_t* starts, const StepKey& key,
+        std::span<float> firstGradient, std::span<float> secondGradient, size_t slot)
+    {
+        using Clock = std::chrono::steady_clock;
+        auto micro = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::micro>(b - a).count(); };
+        const Clock::time_point start = Clock::now();
+
+        first->SetWeights(firstWeights);
+        second->SetWeights(secondWeights);
+        context->ZeroGradients();
+        first->SetOffsets(starts);
+        second->SetOffsets(starts);
+
+        // The context's slot 0 is left to Forward(), Predict() and the others
+        context->SelectRecording(slot + 1);
+        if (keys.size() <= slot)
+            keys.resize(slot + 1);
+
+        if (keys[slot] == key && context->CanResubmit())
+        {
+            context->SetHostWords(first->offsetsTable, first->offsets.data(), first->offsets.size());
+            context->SetHostWords(second->offsetsTable, second->offsets.data(), second->offsets.size());
+            const Clock::time_point ready = Clock::now();
+            times.write += micro(start, ready);
+            times.gpu += context->Resubmit();
+            times.submit += micro(ready, Clock::now());
+        }
+        else
+        {
+            const Clock::time_point ready = Clock::now();
+            times.write += micro(start, ready);
+            context->Begin();
+            first->RecordStep(key);
+            second->RecordStep(key);
+            context->RecordDownloadParameters();
+            const Clock::time_point built = Clock::now();
+            times.record += micro(ready, built);
+            times.gpu += context->Submit();
+            times.submit += micro(built, Clock::now());
+            keys[slot] = key;
+        }
+
+        const Clock::time_point done = Clock::now();
+        first->ReadGradient(firstGradient);
+        second->ReadGradient(secondGradient);
+        times.read += micro(done, Clock::now());
+    }
+
+    // One network alone, for the validation. Not its Step(): the recordings of the pair rely on tables that it would change
+    GpuA2<First>& GetFirst() { return *first; }
+    GpuA2<Second>& GetSecond() { return *second; }
+
+    StepTimes times;
+
+private:
+    static size_t Parameters() { return GpuA2<First>::ParameterFloats() + GpuA2<Second>::ParameterFloats(); }
+    static size_t Arena(size_t batch, size_t frames)
+    {
+        return GpuA2<First>::ArenaFloats(batch, frames + ReceptiveField) + GpuA2<Second>::ArenaFloats(batch, frames + ReceptiveField);
+    }
+
+    std::vector<StepKey> keys;
+    std::shared_ptr<gpugrad::GpuTrainingContext> context;
+    std::unique_ptr<GpuA2<First>> first;
+    std::unique_ptr<GpuA2<Second>> second;
 };
 }
