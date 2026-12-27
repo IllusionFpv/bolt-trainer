@@ -96,6 +96,7 @@ A static model has no knobs and no hypernetwork: `knobs` becomes `sound`, the sa
 | Key | What it does |
 |---|---|
 | `v` | next view |
+| `r` | in `progress`: the rocket flies along the epochs, towards a black hole with a pedal in it, which comes out and lights up at the end, instead of across the screen |
 | `i` | info about the job |
 | `p` | pause and resume |
 | `q` | stop (in `bolt watch`, just closes the screen) |
@@ -103,7 +104,8 @@ A static model has no knobs and no hypernetwork: `knobs` becomes `sound`, the sa
 
 The pictures need a terminal with sixel images, such as a recent Windows Terminal, xterm or foot; elsewhere the screen is
 drawn with characters. When the output goes to a file, plain lines are printed instead. `PNAM_SCREEN=0` turns the screen off,
-`PNAM_SIXEL=0/1` chooses characters or images, `PNAM_VIEW=0..4` sets the starting view.
+`PNAM_SIXEL=0/1` chooses characters or images, `PNAM_VIEW=0..4` sets the starting view,
+`PNAM_ROCKET=1` starts with the rocket along the epochs.
 
 ## Building
 

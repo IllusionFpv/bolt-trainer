@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <functional>
 #include <mutex>
+#include <numbers>
 #include <thread>
 #include <string>
 #include <utility>
@@ -188,6 +189,8 @@ public:
             graphics = std::string(choice) == "1";
         if (const char* start = std::getenv("PNAM_VIEW"))
             view = std::clamp(std::atoi(start), 0, Views - 1);
+        if (const char* choice = std::getenv("PNAM_ROCKET"))
+            onCourse = std::string(choice) == "1";
         if (graphics && keys)
         {
             // the background color, for the images
@@ -310,6 +313,8 @@ private:
                 pending = 'q';
             else if (c == 'i' || c == 'I')
                 details = !details, opened = std::chrono::steady_clock::now(), changed = true;
+            else if ((c == 'r' || c == 'R') && view == 0 && !details)
+                onCourse = !onCourse, changed = true;
             else if ((c == 'v' || c == 'V') && net.read)
                 view = details ? view : (view + 1) % Tabs(), details = false, changed = true;
             else if (view >= 3 && !net.knobs.empty() && c >= Up)
@@ -366,13 +371,13 @@ private:
             Knobs(lines);
         else if (graphics)
         {
-            Chart(lines);
+            Chart(lines, state);
             Flight(lines, state);
         }
         else
         {
-            Curve(lines, full, "Full", "\x1b[38;5;39m");
-            Curve(lines, lite, "Lite", "\x1b[38;5;208m");
+            Curve(lines, full, state.epochs, "Full", "\x1b[38;5;39m");
+            Curve(lines, lite, state.epochs, "Lite", "\x1b[38;5;208m");
             Sky(lines, state);
         }
         while (lines.size() < topRows + body)
@@ -397,6 +402,7 @@ private:
     size_t topRows = 4, body = 18;    // header and view, in rows (Measure)
     int wide = 74;                    // columns used
     bool roomy = false;               // there is space for the boxes
+    bool onCourse = false;            // the rocket shows how far the training is, instead of flying across the screen
     std::pair<size_t, size_t> window{ 0, 0 };
     static constexpr double Opening = 0.3;    // seconds to open the info
 
@@ -645,6 +651,8 @@ private:
         if (net.read)
             more.push_back("   [v] view");
         more.push_back("   [i] info");
+        if (view == 0 && !details)
+            more.push_back("   [r] rocket");
         if (view >= 3 && !details && !net.knobs.empty())
             more.push_back(view == 3 && graphics ? "   [←→] knob  [↑↓] turn" : "   [↑↓] knob  [←→] turn");
         for (const std::string& part : more)
@@ -756,9 +764,21 @@ private:
         return Place(line, column, canvas);
     }
 
-    // Current and best ESR, then the chart of all epochs: Full blue, Lite orange
-    void Chart(std::vector<std::string>& lines)
+    static constexpr int ChartLeft = 8;    // columns before the chart
+
+    // Where an epoch is along the chart, in pixels (also halfway through one)
+    static double Along(double epoch, size_t total, int width)
     {
+        return 4 + (total > 1 ? std::clamp((epoch - 1) / (total - 1), 0.0, 1.0) * (width - 30) : 0);
+    }
+
+    static double Done(const State& state) { return state.epoch + (state.steps ? (double)state.step / state.steps : 0); }
+
+    // Current and best ESR, then the chart: Full blue, Lite orange. It is as wide as all the epochs to do, each one at its own
+    // place: the empty part is what is left
+    void Chart(std::vector<std::string>& lines, const State& state)
+    {
+        const size_t total = std::max({ state.epochs, full.history.size(), lite.history.size(), (size_t)1 });
         double low = INFINITY, high = 0;
         for (const Width* width : { &full, &lite })
         {
@@ -788,11 +808,13 @@ private:
                 legend += std::string(Orange) + "Lite ───   " + Plain;
             lines.push_back(legend + Grey + "goal 0.01 ╌╌╌   ○ best" + Plain);
         }
-        constexpr int Left = 8, Rocket = 4;
+        constexpr int Left = ChartLeft, Rocket = 4;
         const int Columns = wide - Left - 2;
         const size_t used = lines.size() - topRows + Rocket;
-        const int Rows = (int)std::max<size_t>(body > used ? body - used : 0, 7);
+        const bool axis = body > used + 7;    // room for a line with the epochs
+        const int Rows = (int)std::max<size_t>(body > used ? body - used - axis : 0, 7);
         sixel::Canvas canvas(Columns * CellWidth, Rows * CellHeight);
+        const auto column = [&](size_t i) { return Along(i + 1.0, total, canvas.width); };
         // the sky behind: still stars that twinkle, dimmer than the rocket's; chart and curves go on top
         const double clock = std::chrono::duration<double>(painted.time_since_epoch()).count();
         for (int i = 0; i < 56 * canvas.width / 640; i++)
@@ -827,7 +849,7 @@ private:
                 std::vector<double> xs, ys;
                 for (size_t i = 0; i < count; i++)
                 {
-                    xs.push_back(4 + (count > 1 ? (double)i / (count - 1) * (canvas.width - 30) : 0));
+                    xs.push_back(column(i));
                     ys.push_back(row(std::max(width->history[i], 1e-9)));
                 }
                 // monotone cubic (Fritsch-Carlson): smooth, through all the points and without made-up peaks between them
@@ -866,6 +888,30 @@ private:
                 if (best < count)
                     Burst(canvas, xs[best], ys[best], isFull ? sixel::BlueRamp : sixel::OrangeRamp, born[isFull ? 1 : 0]);
             }
+            for (const Width* width : { &lite, &full })    // on top of both curves
+                if (const size_t best = width->bestEpoch; width->active && best && best <= width->history.size())
+                {
+                    const double x = column(best - 1), y = row(std::max(width->history[best - 1], 1e-9));
+                    const double light = Star(canvas, x, y, width == &full);
+
+                    // Its ESR, always there: grey, white while the star shines. The lowest point of all has nothing below it; the
+                    // other one is written above the curves
+                    const std::string text = Format(width == &full ? "Full %.5f" : "Lite %.5f", width->best);
+                    constexpr int Size = 2;
+                    const int wideText = ((int)text.size() * sixel::Canvas::TextStep - 1) * Size, highText = sixel::Canvas::TextHeight * Size;
+                    const int left = x + 20 + wideText < canvas.width ? (int)x + 20 : (int)x - 20 - wideText;
+                    int at = (int)y + 6;
+                    if (width->history[best - 1] > low)
+                    {
+                        double highest = y - 6;
+                        for (const Width* other : { &lite, &full })
+                            for (size_t i = 0; other->active && i < other->history.size(); i++)
+                                if (column(i) > left - 6 && column(i) < left + wideText + 6)
+                                    highest = std::min(highest, (double)row(std::max(other->history[i], 1e-9)));
+                        at = (int)std::max(highest, y - 70) - 8 - highText;
+                    }
+                    canvas.Text(left, std::clamp(at, 2, canvas.height - highText - 2), text, Size, sixel::Ramp(sixel::LightRamp, 0.5 + 0.5 * light));
+                }
         }
         const size_t first = lines.size();
         const std::string gap = Place(first, Left, canvas);
@@ -878,6 +924,57 @@ private:
                 label = "  ESR   ";
             lines.push_back(label + gap);
         }
+        if (axis)
+        {
+            std::string text(wide, ' ');
+            for (size_t part = 0; part <= 4 && part < total; part++)    // the first, the last and the quarters
+            {
+                const size_t epoch = std::max<size_t>(1, total * part / 4);
+                const std::string number = (part ? "" : "epoch ") + std::to_string(epoch);
+                const int at = part ? Left + (int)(column(epoch - 1) / CellWidth) - (int)number.size() / 2 : Left;
+                if (at >= 0 && at + (int)number.size() <= wide)
+                    text.replace(at, number.size(), number);
+            }
+            lines.push_back(Grey + text + Plain);
+        }
+    }
+
+    // Every now and then the best point lights up like a distant star: after its explosion, then again and again. Full and Lite
+    // take turns. Returns how bright it is, from 0 to 1
+    double Star(sixel::Canvas& canvas, double x, double y, bool isFull) const
+    {
+        constexpr double Every = 14, Lasts = 4.5, Explosion = 2;
+        const double since = std::chrono::duration<double>(painted - std::max(born[isFull], opening)).count() - Explosion;
+        const double age = std::fmod(since + (isFull || !full.active ? 0 : Every / 2), Every) / Lasts;
+        if (since < 0 || age >= 1)
+            return 0;
+        // pixel art like the explosion: blocks, light in four steps, and a twinkle of two frames
+        constexpr int Block = 4, Halo = 8;
+        const double light = std::ceil(4 * std::min(1.0, 1.6 * std::sin(age * std::numbers::pi))) / 4;
+        const int ramp = isFull ? sixel::BlueRamp : sixel::OrangeRamp, frame = (int)(since * 3) & 1;
+        const int cx = (int)x - Block / 2, cy = (int)y - Block / 2;
+        const auto block = [&](int i, int j, int colour, double strength)
+        {
+            for (int v = 0; v < Block; v++)
+                for (int u = 0; u < Block; u++)
+                    canvas.Glow(cx + i * Block + u, cy + j * Block + v, colour, strength);
+        };
+        for (int j = -Halo; j <= Halo; j++)    // the halo: three rings, fainter and fainter
+            for (int i = -Halo; i <= Halo; i++)
+                if (const double away = std::hypot(i, j); away < Halo - 0.5 - frame)
+                    block(i, j, ramp, light * (away < 2.5 ? 0.6 : away < 4.5 ? 0.34 : 0.16));
+        const auto ray = [&](int di, int dj, int length)    // white near the center, then in the color of the curve
+        {
+            const int tip = (int)std::lround(length * light);
+            for (int r = 1; r <= tip; r++)
+                for (const int side : { -1, 1 })
+                    block(side * r * di, side * r * dj, 2 * r <= tip ? sixel::LightRamp : ramp, 2 * r <= tip ? 1.0 : 1.2 - 0.8 * r / tip);
+        };
+        ray(1, 0, 10 + frame), ray(0, 1, 7 + frame), ray(1, 1, 4 - frame), ray(1, -1, 4 - frame);
+        for (int j = -1; j <= 1; j++)
+            for (int i = -1; i <= 1; i++)
+                block(i, j, sixel::LightRamp, i && j ? 0.7 : 1.0);
+        return light;
     }
 
     // The pixel art explosion where a new best is, in the color of its curve (Full or Lite): first the bursting star, then
@@ -982,8 +1079,29 @@ private:
             else
                 canvas.Rect(x, y, depth, depth, sixel::Ramp(sixel::LightRamp, 0.18 + (depth == 2 ? 0.6 : 0.35) * shine));
         }
-        const int x = (int)std::fmod(flown * CellWidth, canvas.width + Length) - Length;
-        const int y = 12 + (int)std::lround(10 * std::sin(clock * 2));
+        int x = (int)std::fmod(flown * CellWidth, canvas.width + Length) - Length;
+        double height = 12 + 10 * std::sin(clock * 2);
+        double size = 1;    // of the rocket: it shrinks while the black hole swallows it
+        if (onCourse)    // the nose is below the point the curves have reached, the black hole below the last epoch
+        {
+            const int width = (wide - ChartLeft - 2) * CellWidth, start = ChartLeft * CellWidth, middle = canvas.height / 2;
+            const int hole = start + (int)Along((double)state.epochs, state.epochs, width) - 12, edge = hole - HoleRadius * Scale;
+            const double along = (Along(Done(state), state.epochs, width) - 4) / std::max(1, width - 30), age = Arrived(state);
+            const double fall = std::clamp(age / Fall, 0.0, 1.0);
+            size = 1 - fall * fall;
+            x = start + 4 + (int)(along * (edge - start - 4) + fall * (hole - edge)) - 29 * Scale;
+            height += std::clamp((along - 0.96) / 0.04, 0.0, 1.0) * (middle - 7 * Scale - height);    // at the end it lines up with the center
+            const double flash = age < Fall ? 0 : std::clamp(1 - (age - Fall) / 1.6, 0.0, 1.0);
+            const double closed = std::clamp((age - Fall - Outside) / Closing, 0.0, 1.0);    // it closes behind the pedal
+            if (closed < 1)
+                Hole(canvas, hole, middle, Scale, clock + std::max(age, 0.0), std::max(flash, closed), 1 - closed * closed);
+            if (flash > 0)
+                Flash(canvas, hole, middle, Scale, flash);
+            double out = std::clamp((age - Fall - 0.5) / (Outside - 0.5), 0.0, 1.0);    // the pedal: 0 = in the hole, 1 = out of it
+            out = out * out * (3 - 2 * out);
+            Pedal(canvas, hole - (int)std::lround(out * (HoleRadius * Scale + 40)), middle + (int)std::lround(out * 6), 3 + out, state);
+        }
+        const int y = (int)std::lround(height);
         const int frame = (int)(clock * 8) & 1;
         // the sparks left behind by the flame: they spread, shrink and go from yellow to orange
         for (int i = 0; i < 22 && !state.paused; i++)
@@ -994,7 +1112,7 @@ private:
             if (sx >= 0)
                 canvas.Dot(sx, sy, 2.3 * (1 - age) + 0.5, age < 0.4 ? sixel::AmberRamp : sixel::OrangeRamp, 1 - 0.65 * age);
         }
-        for (int row = 0; row < 14; row++)
+        for (int row = 0; row < 14 && size > 0.02; row++)
         {
             const std::string body = rocket[row];
             for (int column = 0; column < 30; column++)
@@ -1003,7 +1121,12 @@ private:
                 if (column < 6 && row >= 5 && row < 9 && !state.paused)
                     c = flames[frame][row - 5][column];
                 if (colour(c) >= 0)
-                    canvas.Rect(x + column * Scale, y + row * Scale, Scale, Scale, (uint8_t)colour(c));
+                {
+                    // smaller towards the nose and the axis; it gets thin faster than short, as near a black hole
+                    const double across = Scale * std::sqrt(size), down = Scale * size;
+                    canvas.Rect(x + 29 * Scale - (int)std::lround((29 - column) * across), y + 7 * Scale + (int)std::lround((row - 7) * down),
+                        (int)std::ceil(across), (int)std::ceil(down), (uint8_t)colour(c));
+                }
             }
         }
         const std::string gap = Place(lines.size(), 0, canvas);
@@ -1820,8 +1943,8 @@ private:
         return s >= 3600 ? Format("%zuh%02zum", s / 3600, s / 60 % 60) : Format("%zum%02zus", s / 60, s % 60);
     }
 
-    // Current and best ESR, then the curve of all epochs (log scale: lower = better)
-    void Curve(std::vector<std::string>& lines, const Width& width, const char* name, const char* color) const
+    // Current and best ESR, then the curve (log scale: lower = better), as wide as all the epochs to do: dots for those left
+    void Curve(std::vector<std::string>& lines, const Width& width, size_t epochs, const char* name, const char* color) const
     {
         if (!width.active)
             return;
@@ -1837,12 +1960,12 @@ private:
             line += Format("   best %.5f at epoch %zu", width.best, width.bestEpoch);
         lines.push_back(line);
 
-        const size_t count = width.history.size(), columns = std::min<size_t>(count, wide - 14);
+        const size_t count = width.history.size(), total = std::max(count, epochs), columns = std::min<size_t>(total, wide - 14);
         std::vector<double> values;
-        for (size_t c = 0; c < columns; c++)
+        for (size_t c = 0; c < columns && c * total / columns < count; c++)
         {
             double low = INFINITY;
-            for (size_t i = c * count / columns; i < (c + 1) * count / columns; i++)
+            for (size_t i = c * total / columns; i < std::min(count, (c + 1) * total / columns); i++)
                 low = std::min(low, width.history[i]);
             values.push_back(std::log(std::max(low, 1e-9)));
         }
@@ -1851,7 +1974,138 @@ private:
         std::string curve = std::string("      ") + color;
         for (double v : values)
             curve += blocks[*hi > *lo && std::isfinite(v) ? (size_t)std::lround(7 * (v - *lo) / (*hi - *lo)) : 0];
+        curve += Grey;
+        for (size_t c = values.size(); c < columns; c++)
+            curve += "·";
         lines.push_back(curve + "\x1b[0m");
+    }
+
+    static constexpr int HoleRadius = 9;     // of the ring, in blocks
+    static constexpr double Fall = 1.4;      // seconds the rocket takes to disappear
+    static constexpr double Outside = 1.9;   // seconds after that, the pedal has come out
+    static constexpr double Closing = 0.7;   // seconds the hole then takes to close
+
+    // The rocket's destination: a black hole, in pixel art. A ring of light that turns, and sparks that spiral into it.
+    // open goes from 1 to 0 while it closes
+    static void Hole(sixel::Canvas& canvas, int cx, int cy, int scale, double time, double flash, double open)
+    {
+        const auto block = [&](int i, int j, uint8_t c) { canvas.Rect(cx - scale / 2 + i * scale, cy - scale / 2 + j * scale, scale, scale, c); };
+        for (int j = -HoleRadius - 1; j <= HoleRadius + 1; j++)
+            for (int i = -HoleRadius - 1; i <= HoleRadius + 1; i++)
+            {
+                const double away = std::hypot(i, j) + (HoleRadius + 0.5) * (1 - open), angle = std::atan2(j, i);
+                if (away > HoleRadius + 0.5)
+                    continue;
+                const double wave = 0.5 + 0.5 * std::sin(2 * angle - time * 2.2 + away * 0.7);
+                if (away < 7.4)    // nothing comes out, not even the stars, but for the flash
+                    block(i, j, flash > 0.05 ? sixel::Ramp(sixel::AmberRamp, flash * (away < 6 ? 0.7 : 0.5)) : (uint8_t)sixel::Back);
+                else if (away < 8.4)
+                    block(i, j, sixel::Ramp(sixel::AmberRamp, 0.5 + 0.35 * wave + 0.5 * flash));
+                else
+                    block(i, j, sixel::Ramp(sixel::OrangeRamp, 0.25 + 0.6 * wave + 0.5 * flash));
+            }
+        for (int spark = 0; spark < 9; spark++)
+        {
+            const double fall = std::fmod(time * 0.35 + spark * 0.618, 1.0), away = (16 - 8 * fall) * open, angle = spark * 2.4 + fall * fall * 5;
+            block((int)std::lround(away * std::cos(angle)), (int)std::lround(away * std::sin(angle)), sixel::Ramp(sixel::OrangeRamp, 0.2 + 0.7 * fall));
+        }
+    }
+
+    // The flash when the rocket has gone in: a horizontal blade of light through the hole, which opens at once and then gets
+    // shorter and thinner. strength goes from 1 to 0
+    static void Flash(sixel::Canvas& canvas, int cx, int cy, int scale, double strength)
+    {
+        const double open = std::min((1 - strength) * 8, 1.0), reach = open * (0.15 + 0.85 * strength) * canvas.width * 0.7 / scale;
+        for (int j = -3; j <= 3; j++)
+            for (int i = -(int)reach; i <= (int)reach; i++)
+            {
+                const double along = 1 - std::abs(i) / (reach + 1), thick = 3.4 * strength * along * along + 0.6;    // a thin tip
+                if (std::abs(j) > thick)
+                    continue;
+                const double bright = strength * (0.35 + 0.65 * along) * (1 - std::abs(j) / (thick + 1));
+                const int ramp = j == 0 ? sixel::LightRamp : std::abs(j) == 1 ? sixel::AmberRamp : sixel::OrangeRamp;
+                canvas.Rect(cx - scale / 2 + i * scale, cy - scale / 2 + j * scale, scale, scale, sixel::Ramp(ramp, 0.15 + 1.1 * bright));
+            }
+    }
+
+    // In the middle of the black hole, a pedal: dark while the network learns. Its knobs turn with the training (the left one with
+    // all of it, the right one with the epoch). When the rocket has gone in it comes out of the hole, which closes, the switch goes down, the light comes on and it plays
+    void Pedal(sixel::Canvas& canvas, int cx, int cy, double size, const State& state)
+    {
+        static const char* pedal[12] = {
+            ".BBBBBBBBBBB.",
+            ".BWWWBBBWWWB.",
+            ".BWWWBBBWWWB.",
+            "DBWWWBBBWWWBD",
+            "DBBBBBLBBBBBD",
+            ".BBBBBBBBBBB.",
+            ".BWWWWWWWWWB.",
+            ".BBBBBBBBBBB.",
+            ".BBBGGGGGBBB.",
+            ".BBBGSSSGBBB.",
+            ".BBBGGGGGBBB.",
+            ".bbbbbbbbbbb.",
+        };
+        const double age = Arrived(state), time = clock + std::max(age, 0.0);
+        const bool pressed = age >= Fall + Outside + Closing && age < Fall + Outside + Closing + 0.5, on = age >= Fall + Outside + Closing + 0.3;
+        const double left = cx - 6.5 * size, top = cy - 6 * size;
+        const auto block = [&](double column, double row, uint8_t c)
+        {
+            const int x = (int)std::lround(left + column * size), y = (int)std::lround(top + row * size);
+            canvas.Rect(x, y, (int)std::lround(left + (column + 1) * size) - x, (int)std::lround(top + (row + 1) * size) - y, c);
+        };
+        if (on)    // the glow around it
+            for (int row = -3; row < 15; row++)
+                for (int column = -3; column < 16; column++)
+                    if (const double away = std::hypot(column - 6, row - 5.5); away < 9)
+                        block(column, row, sixel::Ramp(sixel::AmberRamp, away < 7.6 ? 0.26 : 0.13));
+        const auto light = [&](double strength) { return sixel::Ramp(sixel::LightRamp, on ? strength : 0.45 * strength); };
+        const auto blue = [&](double strength) { return sixel::Ramp(sixel::BlueRamp, on ? strength : 0.45 * strength); };
+        for (int row = 0; row < 12; row++)
+            for (int column = 0; column < 13; column++)
+                switch (pedal[row][column])
+                {
+                case 'B': block(column, row, blue(0.9)); break;
+                case 'b': block(column, row, blue(0.5)); break;
+                case 'W': block(column, row, light(1.0)); break;
+                case 'G': block(column, row, light(0.75)); break;
+                case 'S': block(column, row, light(pressed ? 0.35 : 1.0)); break;
+                case 'D': block(column, row, light(0.45)); break;
+                case 'L': block(column, row, on ? (uint8_t)sixel::Yellow : (uint8_t)sixel::Back); break;
+                }
+        // the marks of the knobs, from seven o'clock to five o'clock
+        static const int mark[7][2] = { { -1, 1 }, { -1, 0 }, { -1, -1 }, { 0, -1 }, { 1, -1 }, { 1, 0 }, { 1, 1 } };
+        const double total = state.epochs ? Done(state) / state.epochs : 0, part = age >= 0 ? 1 : Done(state) - state.epoch;
+        const int centers[2] = { 3, 9 };
+        for (int knob = 0; knob < 2; knob++)
+        {
+            const int* at = mark[std::clamp((int)std::lround(6 * (knob ? part : total)), 0, 6)];
+            block(centers[knob], 2, light(0.75)), block(centers[knob] + at[0], 2 + at[1], on ? (uint8_t)sixel::Dark : (uint8_t)sixel::Back);
+        }
+        if (on)
+        {
+            block(5, 4, sixel::Ramp(sixel::AmberRamp, 0.8)), block(7, 4, sixel::Ramp(sixel::AmberRamp, 0.8));
+            for (int note = 0; note < 3; note++)    // the notes rise from the pedal, one after the other, and fade
+            {
+                const double rise = std::fmod(time * 0.45 + note / 3.0, 1.0);
+                const uint8_t c = sixel::Ramp(note == 1 ? sixel::CyanRamp : sixel::AmberRamp, 1.1 - 0.8 * rise);
+                const double column = 1 + note * 4 + std::lround(std::sin(time * 3 + note * 2)) * 0.5, row = std::floor(1 - 9 * rise);
+                block(column, row, c), block(column + 1, row, c), block(column + 1, row - 1, c), block(column + 1, row - 2, c), block(column + 2, row - 2, c);
+            }
+        }
+    }
+
+    // Seconds since the last epoch was finished; negative if there is still something to do
+    double Arrived(const State& state)
+    {
+        if (!state.epochs || state.epoch < state.epochs)
+        {
+            arrival = {};
+            return -1;
+        }
+        if (arrival == std::chrono::steady_clock::time_point{})
+            arrival = painted;
+        return closing ? 10 : std::chrono::duration<double>(painted - arrival).count();    // the screen that stays is the lit one
     }
 
     // The rocket in pixel art (two pixels per character, one above the other, with half blocks): flies to the right in an
@@ -1898,7 +2152,31 @@ private:
                 if (((column + (int)(flown / 4)) * 7 + row * 29) % 131 == 0)    // stars scrolling slowly backwards
                     pixels[row][column] = 's';
 
-        const int x = (int)std::fmod(flown, Wide + Length) - Length;
+        int x = (int)std::fmod(flown, Wide + Length) - Length;
+        if (onCourse && state.epochs)    // below the curve made of characters, towards a small black hole below the last epoch, with the pedal in it
+        {
+            const int finish = 6 + (int)std::min<size_t>(state.epochs, wide - 14);
+            const double age = Arrived(state);
+            const bool arrived = age >= 0;
+            const int place = age < 0.8 ? finish : finish >= 16 ? finish - 10 : finish + 10;    // of the pedal: it comes out of the hole
+            x = arrived ? Wide : 6 + (int)(std::min(Done(state) / state.epochs, 1.0) * (finish - 6 - 6)) - Length;    // arrived: swallowed
+            static const char* pedal[7] = { "BBBBB", "BWBWB", "BWBWB", "BBLBB", "BWWWB", "BBGBB", "BBBBB" };
+            for (int row = 0; row < High; row++)
+                for (int column = std::max(finish - 6, 0); column < std::min(finish + 7, Wide); column++)
+                {
+                    const double away = std::hypot(column - finish, row - 5.5);
+                    if (away < 6.2 && age < 1.6)    // then it closes
+                        pixels[row][column] = away < 5 ? '.' : (column + row + (int)(clock * 4)) % 4 ? 'O' : 'Y';
+                }
+            for (int column = 0; column < Wide && arrived && age < 0.8; column++)    // the flash
+                pixels[5][column] = 'Y';
+            for (int row = 0; row < 7; row++)
+                for (int column = std::max(place - 2, 0); column < std::min(place + 3, Wide); column++)
+                {
+                    const char c = pedal[row][column - place + 2];
+                    pixels[row + 2][column] = c != 'L' ? c : age >= 0.8 ? 'Y' : 'K';
+                }
+        }
         const int y = (int)std::lround(1 + std::sin(clock * 2));    // up and down by one pixel, half a character
         const int frame = (int)(clock * 8) & 1;
         for (int row = 0; row < 10; row++)
@@ -1945,6 +2223,8 @@ private:
     std::vector<std::string> frozen;
     size_t bestSeen[2] = {};
     std::chrono::steady_clock::time_point born[2]{};
+    std::chrono::steady_clock::time_point arrival{};    // when the last epoch was seen finished
+    const std::chrono::steady_clock::time_point opening = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point synced{};
     size_t version = 0;
     std::vector<double> waveKey;
