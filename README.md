@@ -143,7 +143,8 @@ screen, `sound_best.wav`, `sound_finished.wav` and `sound_riff.wav`, are there t
 
 **16-bit** (`half_precision`, off by default): fp16 activations and bf16 layer gradients, computed in fp32; input, output,
 loss, spectra, weights and Adam stay in fp32. About +45% on an RX 7600 (125 → 182 it/s, Full + Lite). It needs
-`storageBuffer16BitAccess`. The accuracy of Lite in 16-bit has not been verified yet.
+`storageBuffer16BitAccess`. On a TS808 (100 epochs, 5 seeds each) the ESR of 16-bit
+and 32-bit could not be told apart, for Full and for Lite: the seed moves it more. A difference below about 40% could still hide there.
 
 **ParaNAM Trainer jobs** (`spec.json` + `fast-cpu-template.json`) can be read too, also for the static A2. They write
 `member-0/model_parametric.pnam` (or `model.nam`), `pnam-resume.bin` and `resume-0.json` in the job folder. Use a copy of the

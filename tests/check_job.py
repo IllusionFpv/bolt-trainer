@@ -709,7 +709,10 @@ def making(exe) -> Tests:
         test("new: the check agrees", run(exe, "check", named).returncode == 0)
         before = (named / "job.json").read_bytes()
         test("new: does not overwrite", new(named)[0].returncode == 3 and (named / "job.json").read_bytes() == before)
+        r, job = new(named, "--force")
+        test("new: 32-bit, and it says so", bool(job) and not job["training"].get("half_precision") and "add --16bit" in r.stdout, r.stdout + r.stderr)
         r, job = new(named, "--force", "--full-only", "--16bit", "--name", "Other")
+        test("new: 16-bit, no hint", "add --16bit" not in r.stdout, r.stdout)
         test("new: options", bool(job) and job["model"]["widths"] == ["full"] and job["training"]["half_precision"] and job["metadata"]["name"] == "Other", r.stderr)
 
         plain = root / "plain"
