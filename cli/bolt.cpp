@@ -4,8 +4,9 @@
 //       end of each epoch); if the checkpoint is already there, resumes from it. Progress in progress.json; command.json
 //       {"action": "pause"|"stop"} stops it (control.h)
 // bolt train INPUT.wav CAPTURE.wav [...]  the same from two WAVs: a static model, in a folder named after the capture (new_job.h)
-// bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]
-//       writes job.json for a folder of captures, or for a ParaNAM Trainer project or dataset (new_job.h)
+// bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]
+//       writes job.json for a folder of captures, or for a ParaNAM Trainer project or dataset (new_job.h). --set: a value of the
+//       recipe, by its name in "training" (--set seed=1 --set loss.spectral_weight=0.001)
 // bolt check JOB [--data DIR] [--json]    can the job be trained? All the problems found; does not use the GPU
 // bolt watch JOB                          follows a running training, also one of another process
 // bolt eval MODEL.pnam DATA [--csv FILE] [--size full|lite] [--all] [--data DIR] [--threads N]
@@ -18,6 +19,7 @@
 // bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]
 //       loudness and gain measured again; --out: writes copies of the models with the new numbers
 // bolt bench [--gpus 1|2] [--seconds N] [--json]    how fast this card trains: needs no job
+// bolt help recipe    the names and the values of --set
 // bolt --version
 // Exit code: 0 finished, paused or stopped; 1 error; 2 wrong command; 3 invalid job.
 //
@@ -1073,8 +1075,8 @@ int CheckJob(const pnam::fs::path& path, const pnam::fs::path& dataDir, bool jso
 int Usage()
 {
     std::fprintf(stderr, "usage: bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2]\n"
-                         "       bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1|2] [--name NAME] [--delay SAMPLES] [--full-only] [--16bit]\n"
-                         "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]\n"
+                         "       bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1|2] [--name NAME] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...]\n"
+                         "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]\n"
                          "       bolt check JOB [--data DIR] [--json]\n"
                          "       bolt watch JOB\n"
                          "       bolt eval MODEL.pnam DATA [--csv FILE] [--size full|lite] [--all] [--data DIR] [--threads N]\n"
@@ -1082,8 +1084,45 @@ int Usage()
                          "       bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]\n"
                          "       bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]\n"
                          "       bolt bench [--gpus 1|2] [--seconds N] [--json]\n"
+                         "       bolt help recipe\n"
                          "       bolt --version\n");
     return 2;
+}
+
+// bolt help recipe: what --set accepts. The limits are those of BoltJobReader::ReadTraining(), the defaults those of JobMaker::Write()
+int RecipeHelp()
+{
+    std::printf("%s", R"(The recipe, for bolt new and bolt train INPUT.wav CAPTURE.wav: --set NAME=VALUE, as many times as needed.
+The same names are in "training" in job.json. To change a job that is already there, edit that file.
+
+NAME                      VALUES                       DEFAULT
+seed                      0 to 4294967295              938
+batch                     1 to 1024                    16
+window                    64 to 1048576 samples (1)    8192
+network_rate.start        0 to 1                       0.004
+network_rate.factor       0 to 1                       0.994
+network_rate.every        steps, above 0               static: an epoch; parametric: from the data (2)
+weight_decay              0 to 1                       static: 3.17e-07; parametric: 4e-05
+clip                      above 0, or null = off       static: null; parametric: 1
+loss.spectral_weight      0 or more, 0 = no MRSTFT     0.0005
+
+Only for parametric models:
+hypernetwork_rate.start   0 to 1                       0.001
+hypernetwork_rate.factor  0 to 1                       0.994
+hypernetwork_rate.every   steps, above 0               from the data (2)
+loss.waveform             mse, dual_file_esr           dual_file_esr
+loss.level_exponent       0 to 10, 0 = off             0
+loss.pre_emphasis         0 to 1 (3)                   0
+loss.raw_weight           0 or more (3)                1
+loss.floor_db             0 to 300 (3)                 80
+loss.scale                above 0 (3)                  1
+
+(1) more than 1024 with the MRSTFT    (2) follows batch and window    (3) only with dual_file_esr
+Every "every" steps the learning rate is multiplied by "factor". Epochs and precision have their own options: --epochs N, --16bit.
+
+Example: bolt train input.wav my-amp.wav --16bit --epochs 200 --set seed=1 --set loss.spectral_weight=0.001
+)");
+    return 0;
 }
 
 // A made-up job with Bolt's usual sizes: three knobs, a hypernetwork of 16 with rank 4, batch 16, windows of 8192 samples and
@@ -1293,7 +1332,7 @@ bool ReadNewOptions(const std::vector<std::string>& args, size_t first, pnam::Ne
             *flag = true;
             continue;
         }
-        if ((option != "--name" && option != "--epochs" && option != "--delay") || i + 1 == args.size())
+        if ((option != "--name" && option != "--epochs" && option != "--delay" && option != "--set") || i + 1 == args.size())
         {
             std::fprintf(stderr, i + 1 == args.size() && option.starts_with("--") ? "%s: unknown, or its value is missing\n" : "unknown option: %s\n",
                 option.c_str());
@@ -1303,6 +1342,25 @@ bool ReadNewOptions(const std::vector<std::string>& args, size_t first, pnam::Ne
         if (option == "--name")
         {
             options.name = value;
+            continue;
+        }
+        if (option == "--set")
+        {
+            const size_t equals = value.find('=');
+            const std::string name = value.substr(0, equals);
+            if (equals == std::string::npos || equals + 1 == value.size() || name.empty() || name.front() == '.' || name.back() == '.'
+                || name.find("..") != std::string::npos)
+            {
+                std::fprintf(stderr, "--set: \"%s\" should be name=value, for example loss.spectral_weight=0.001 (bolt help recipe lists them)\n", value.c_str());
+                return false;
+            }
+            if (name == "epochs" || name == "half_precision")    // one way only to say it
+            {
+                std::fprintf(stderr, "--set %s: use %s\n", name.c_str(), name == "epochs" ? "--epochs" : "--16bit");
+                return false;
+            }
+            pnam::Json parsed = pnam::Json::parse(value.substr(equals + 1), nullptr, false);
+            options.set.push_back({ name, parsed.is_discarded() ? pnam::Json(value.substr(equals + 1)) : std::move(parsed) });    // a word: mse
             continue;
         }
         const bool negative = option == "--delay" && value.starts_with("-");
@@ -1363,7 +1421,7 @@ int TrainPair(std::vector<std::string>& args)
             training.push_back(args[i]);
         if (!gpus)
             making.push_back(args[i]);
-        if (value && (gpus || epochs || args[i] == "--name" || args[i] == "--delay"))
+        if (value && (gpus || epochs || args[i] == "--name" || args[i] == "--delay" || args[i] == "--set"))
         {
             i++;
             if (gpus || epochs)
@@ -1562,6 +1620,8 @@ int main(int argc, char** argv)
         std::printf("Bolt %s, job version %d\n", BOLT_VERSION, pnam::JobVersion);
         return 0;
     }
+    if (args[0] == "help" || args[0] == "--help")
+        return args.size() == 2 && args[1] == "recipe" ? RecipeHelp() : (Usage(), args.size() == 1 ? 0 : 2);
 
     if (args[0] == "eval")
         return Eval({ args.begin() + 1, args.end() });
@@ -1614,7 +1674,10 @@ int main(int argc, char** argv)
             || option == "--gpus" || option == "--check" || option == "--measure" || option == "--order" || option == "--model"));
         if (!known || i + 1 == args.size())
         {
-            std::fprintf(stderr, known ? "%s: missing value\n" : "unknown option: %s\n", option.c_str());
+            if (option == "--set")
+                std::fprintf(stderr, "--set only works while a job is being made (bolt new, or bolt train with two WAVs): this one has its recipe in job.json\n");
+            else
+                std::fprintf(stderr, known ? "%s: missing value\n" : "unknown option: %s\n", option.c_str());
             return Usage();
         }
         const std::string value = args[++i];

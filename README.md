@@ -4,11 +4,13 @@ A C++ trainer for parametric NAMs (HyperA2) and static ones (A2) on the GPU, wit
 with a `job.json` and the WAVs, and writes a `.pnam` or a `.nam`. Job format, outputs and commands: [docs/job.md](docs/job.md). GPL-3.0 license; credits in
 [THIRD_PARTY.md](THIRD_PARTY.md).
 
-**A young project.** Trained so far on an AMD RX 7600 (Windows) and on one or two NVIDIA T4 (Linux, Kaggle); other cards with
-Vulkan should work but have not been tried. The job format may still gain keys. Listen to a model before you rely on it.
+**A young project.** Trained so far on an AMD RX 7600 (Windows) and on NVIDIA T4 (one or two, Kaggle) and L4 (Colab), both
+on Linux. On two NVIDIA cards with Windows, an RTX 3070 Laptop and an RTX 4060, only the speed was measured. Other cards with Vulkan
+should work but have not been tried. The job format may still gain keys. Listen to a model before you rely on it.
 
 ```
 bolt train INPUT.wav CAPTURE.wav        # a model of one capture (.nam), in one go
+                                        #   --16bit: usually faster; --set NAME=VALUE: another recipe
 bolt new FOLDER                         # writes the job for a folder of captures
 bolt train JOB [--data WAV_FOLDER] [--epochs 100] [--gpus 2]
 bolt check JOB [--json]                 # can it be trained? all the problems found, without a GPU
@@ -24,7 +26,7 @@ bolt bench [--gpus 2] [--json]          # how fast is this card? needs no captur
 
 **Windows:** `bolt-windows-x64.zip` from the [releases](https://github.com/IllusionFpv/bolt-trainer/releases). Unzip it and run
 `bolt.exe` from a terminal: nothing to install. It needs a processor with AVX2 and a graphics driver with Vulkan. The program is not
-signed, so Windows may warn you the first time. Start with `bolt bench`, which tells whether your card works.
+signed, so Windows may warn you the first time. Start with `bolt bench`, which tells whether your card works and how fast it is.
 
 **Linux:** `bolt-linux-x64.zip`, from the same page. Unzip it and run `./bolt` from a terminal. It needs an x86-64 processor with
 AVX2, glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36...) and a graphics driver with Vulkan (`libvulkan.so.1`).
@@ -48,7 +50,8 @@ bolt train my-pedal      # writes my-pedal/model.pnam
 bolt train input.wav my-amp.wav      # writes my-amp/model.nam
 ```
 
-Run it again to go on after a stop, or with a higher `--epochs` to train longer.
+Run it again to go on after a stop, or with a higher `--epochs` to train longer. To try another recipe: `--set seed=1`,
+`--set loss.spectral_weight=0.001`... `bolt help recipe` lists what can be set.
 
 If you captured with ParaNAM Trainer, point `bolt new` at the project folder instead: nothing to rename, and delays are already
 measured, and a Linear Volume keeps its measured curve. Tried on a real project: a fuzz recorded with its Tone, Sustain and Volume.
@@ -103,7 +106,7 @@ than they did):
 | `v` | next view |
 | `r` | in `progress`: the rocket flies along the epochs, towards a black hole, out of which a pedal comes at the end, instead of across the screen |
 | `s` | sounds on or off: one for a new best ESR, one for the end, and then a short guitar riff. Off at the start |
-| `i` | info about the job |
+| `i` | info: the card, the precision and the whole recipe |
 | `p` | pause and resume |
 | `q` | stop (in `bolt watch`, just closes the screen) |
 | arrows | choose a knob and turn it, in `knobs` and `net` |
@@ -142,9 +145,23 @@ screen, `sound_best.wav`, `sound_finished.wav` and `sound_riff.wav`, are there t
   more kernels), waveform loss, 16-bit activations. How to bring in Mike's updates: [docs/cpugrad.md](docs/cpugrad.md).
 
 **16-bit** (`half_precision`, off by default): fp16 activations and bf16 layer gradients, computed in fp32; input, output,
-loss, spectra, weights and Adam stay in fp32. About +45% on an RX 7600 (125 → 182 it/s, Full + Lite). It needs
+loss, spectra, weights and Adam stay in fp32. About +48% on an RX 7600 and +42% on an RTX 3070 Laptop (Full + Lite). It needs
 `storageBuffer16BitAccess`. On a TS808 (100 epochs, 5 seeds each) the ESR of 16-bit
 and 32-bit could not be told apart, for Full and for Lite: the seed moves it more. A difference below about 40% could still hide there.
+
+**Uniform weights:** with NVIDIA's driver the convolutions read their weights from uniform buffers, which is faster there; elsewhere
+they do not, because on an RX 7600 nothing changes. It is not part of the recipe: the results are the same but for rounding. `bolt bench`
+and the info (`i`) say whether it is on; `BOLT_UNIFORM_WEIGHTS=0` or `1` decides for any card.
+
+**Speed** (`bolt bench`, training steps per second, batch 16, windows of 8192 samples):
+
+| Card | Full + Lite, 32-bit | Full + Lite, 16-bit | Full, 16-bit | Lite, 16-bit |
+|---|---|---|---|---|
+| AMD RX 7600 | 128 | 190 | 271 | 592 |
+| NVIDIA RTX 3070 Laptop | 78 | 111 | 154 | 359 |
+
+The bench trains with mse; with dual_file_esr, the loss of a new parametric job, the speed is the same (measured on the RX 7600).
+A real parametric job with 21 captures and two knobs, Full + Lite, 16-bit: 200 epochs in 5 minutes on the RX 7600, at 189 steps per second.
 
 **ParaNAM Trainer jobs** (`spec.json` + `fast-cpu-template.json`) can be read too, also for the static A2. They write
 `member-0/model_parametric.pnam` (or `model.nam`), `pnam-resume.bin` and `resume-0.json` in the job folder. Use a copy of the

@@ -40,7 +40,17 @@ silent, so check that it is right. Silent validations are left out. Then the job
 nothing is written if it cannot be trained. An existing `job.json` is only replaced with `--force`.
 
 The recipe is ParaNAM Trainer's Default (hypernetwork 16, rank 4), Lite and Full, 32-bit, 100 epochs; `--full-only`, `--16bit`,
-`--epochs N` and `--name NAME` change it. For a single capture it is ParaNAM Trainer's static recipe. For everything else, edit the job: it is a text file.
+`--epochs N` and `--name NAME` change it. For a single capture it is ParaNAM Trainer's static recipe. For the rest of the recipe
+there is `--set NAME=VALUE`, as many times as needed, with the names of `training` below (`bolt help recipe` lists them, with their
+values and defaults):
+
+```
+bolt train input.wav my-amp.wav --epochs 200 --set seed=1 --set loss.spectral_weight=0.001
+```
+
+The values are written in the job, which stays the only recipe: on a job that is already there `--set` is an error, edit the file
+instead. Unknown names and wrong values are refused like in any job. With another `batch` or `window`, `every` follows the new number
+of steps, unless it is set too.
 
 ## Rules
 
@@ -204,8 +214,8 @@ longer be compared.
 | Command | What it does |
 |---|---|
 | `bolt train JOB [--data DIR] [--epochs N] [--gpus 1\|2]` | trains, or resumes if there is a checkpoint |
-| `bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1\|2] [--name NAME] [--delay SAMPLES] [--full-only] [--16bit]` | a static model from two WAVs: makes the job, then trains it |
-| `bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]` | writes the job of a folder of captures |
+| `bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1\|2] [--name NAME] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...]` | a static model from two WAVs: makes the job, then trains it |
+| `bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]` | writes the job of a folder of captures |
 | `bolt check JOB [--data DIR] [--json]` | can the job be trained? Lists **all** the reasons why not, without using the GPU |
 | `bolt watch JOB` | follows a training of another process |
 | `bolt bench [--gpus 1\|2] [--seconds N] [--json]` | how fast this card trains, in 32 and 16 bit: about 40 s, needs no job. `--seconds`: length of each of the six measurements (5) |
@@ -213,6 +223,7 @@ longer be compared.
 | `bolt stability MODEL.pnam [--input WAV] [--json FILE] [--threads N]` | does the model blow up on signals it was not trained on? On the processor. `--input`: also tries two seconds of the training input, 6 dB louder |
 | `bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]` | how much of its hypernetwork the Full uses. `DATA` as for `bolt eval`: only the training positions are read, no WAV |
 | `bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]` | loudness and gain measured again, as at the end of a training. `--out`: writes copies with the new numbers; the originals are never touched |
+| `bolt help recipe` | what `--set` accepts: names, values and defaults of the recipe |
 | `bolt --version` | version of Bolt and of the job format |
 
 The CSV of `bolt eval` has one row per capture: `split`, `i`, `file`, the controls, `mute`, level of the model and of the capture

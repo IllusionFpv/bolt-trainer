@@ -739,6 +739,54 @@ def making(exe) -> Tests:
                  and job["training"]["loss"] == {"waveform": "mse", "spectral_weight": 0.0005} and job["training"]["epochs"] == 3, job["training"])
             test("new: static, the check agrees", run(exe, "check", one).returncode == 0)
 
+        # --set: the recipe from the command line
+        r, usual = new(plain, "--force")
+        r, job = new(plain, "--force", "--set", "seed=1", "--set", "loss.spectral_weight=0.001", "--set", "clip=null", "--set", "network_rate.start=2e-3")
+        wanted = copy.deepcopy(usual.get("training"))
+        if test("set: written", bool(job) and bool(usual), r.stderr):
+            wanted["seed"], wanted["clip"], wanted["loss"]["spectral_weight"], wanted["network_rate"]["start"] = 1, None, 0.001, 0.002
+            test("set: only those values change", job["training"] == wanted and {**job, "training": 0} == {**usual, "training": 0}, job["training"])
+            test("set: it says so", "recipe: loss.spectral_weight = 0.001" in r.stdout, r.stdout)
+        r, job = new(plain, "--force", "--set", "loss.waveform=mse")
+        test("set: another loss, without what belonged to the first", bool(job) and job["training"]["loss"] == {"waveform": "mse", "spectral_weight": 0.0005}, r.stderr)
+        r, job = new(one, "--force", "--set", "batch=4", "--set", "window=4096")
+        test("set: every follows the batch", bool(job) and job["training"]["network_rate"]["every"] == (15 * RATE - RF + 1) // 4096 // 4, r.stderr)
+        r, job = new(one, "--force", "--set", "batch=4", "--set", "network_rate.every=10")
+        test("set: every, if given, stays", bool(job) and job["training"]["network_rate"]["every"] == 10, r.stderr)
+        before = (one / "job.json").read_bytes()
+        for value, words in (("sed=1", ["sed"]), ("los.spectral_weight=1", ["los"]), ("batch=0", ["batch"]), ("batch=four", ["batch"]), ("batch=-4", ["batch"]),
+                             ("seed.x=1", ["seed"]), ("hypernetwork_rate.start=1", ["hypernetwork_rate"]), ("loss.waveform=dual_file_esr", ["waveform"])):
+            r, _ = new(one, "--force", "--set", value)
+            test(f"set: refused, {value}", r.returncode == 3 and all(w in r.stderr for w in words) and (one / "job.json").read_bytes() == before, r.stderr)
+        for value, word in (("seed", "name=value"), ("seed=", "name=value"), ("=1", "name=value"), ("loss..x=1", "name=value"), ("epochs=3", "--epochs"),
+                            ("half_precision=true", "--16bit")):
+            r = run(exe, "new", one, "--force", "--set", value)
+            test(f"set: wrong command, {value}", r.returncode == 2 and word in r.stderr, r.stderr)
+        # bolt help recipe: the names, defaults and limits it prints are those of the program
+        r = run(exe, "help", "recipe")
+        rows = re.findall(r"^([a-z_]+(?:\.[a-z_]+)?) {2,}(\S.*?) {2,}(\S.*)$", r.stdout, re.M)
+        flat = lambda values, name="": {k: v for key, value in values.items() for k, v in
+                                       (flat(value, f"{name}{key}.") if isinstance(value, dict) else {name + key: value}).items()}
+        recipe, static = flat(usual["training"]), flat(new(one, "--force")[1]["training"])
+        test("help recipe: every value of a job", r.returncode == 0 and set(recipe) - {"epochs", "half_precision"} == {n for n, _, _ in rows} - {"loss.level_exponent"},
+             set(recipe) ^ {n for n, _, _ in rows})
+        for name, values, default in rows:
+            if name.endswith(".every"):
+                continue
+            said = dict(re.findall(r"(static|parametric): ([^;]+)", default)) or {"static": default, "parametric": default}
+            read = lambda text: json.loads(text) if re.match(r"[-\d]|null", text) else text
+            test(f"help recipe: default of {name}", read(said["parametric"]) == recipe.get(name, 0) and (name not in static or r.stdout.index("\n" + name) > r.stdout.index("Only for parametric") or read(said["static"]) == static[name]),
+                 (default, recipe.get(name), static.get(name)))
+            limits = re.match(r"([\d.]+) to ([\d.]+)", values)
+            if limits:
+                accepted = [new(plain, "--force", "--set", f"{name}={v}", *(("--set", "loss.spectral_weight=0") if name == "window" else ()))[0] for v in limits.groups()]
+                refused = [new(plain, "--force", "--set", f"{name}={v}")[0] for v in (float(limits[1]) - 1, float(limits[2]) + 1)]
+                said_so = lambda r: name.split(".")[-1] + ": must be" in r.stderr
+                test(f"help recipe: limits of {name}", not any(map(said_so, accepted)) and all(map(said_so, refused)), [q.stderr for q in accepted + refused])
+        test("help", run(exe, "help").returncode == 0 and run(exe, "help", "what").returncode == 2)
+        r = run(exe, "train", one, "--set", "seed=1")
+        test("set: not on a job that is there", r.returncode == 2 and "job.json" in r.stderr, r.stderr)
+
         # two WAVs in one go: here only what is refused, before the GPU is needed
         pair = root / "pair"
         wav(pair / "input.wav", 1)
@@ -1086,10 +1134,14 @@ def training(exe, short=False) -> Tests:
         both = away / "input.wav", pair / "My amp.wav"
         folder = pair / "My amp"
         state = lambda: json.loads((folder / "progress.json").read_text("utf-8"))
-        r = run(exe, "train", *both, "--epochs", 1, "--name", "Amp", "--16bit")
+        r = run(exe, "train", *both, "--epochs", 1, "--name", "Amp", "--16bit", "--set", "seed=5")
         made = json.loads((folder / "model.nam").read_text("utf-8")) if r.returncode == 0 else {}
         test("two WAVs: trained", made.get("architecture") == "SlimmableContainer" and made["metadata"]["name"] == "Amp" and state()["completed_epoch"] == 1
              and "model.nam" in r.stdout.splitlines()[-1], r.stdout + r.stderr)
+        test("two WAVs: --set, in the job and in the model", bool(made) and made["metadata"]["training"]["recipe"]["seed"] == 5
+             and json.loads((folder / "job.json").read_text("utf-8"))["training"]["seed"] == 5)
+        r = run(exe, "train", *both, "--set", "seed=6")
+        test("two WAVs: --set, not on the job already there", r.returncode == 3 and "only --epochs" in r.stderr, r.stderr)
         test("two WAVs: only its folder is new", sorted(f.name for f in pair.iterdir()) == ["My amp", "My amp.wav", "other.wav"], list(pair.iterdir()))
         r = run(exe, *both, "--epochs", 2)  # without "train" too
         test("two WAVs: again, it goes on", r.returncode == 0 and "Resumed from epoch 1" in r.stdout and state()["completed_epoch"] == 2, r.stdout + r.stderr)
