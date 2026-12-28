@@ -28,7 +28,10 @@ v1_drive-3_tone-2_mode-fat.wav
 - Training uses the input from second 10 to 9 seconds before the end, like NAM's own inputs.
 - The captures must be aligned with the input. If they are all late by the same amount, `--delay SAMPLES`.
 - **A single capture**, with any name, makes a static model: no knobs, a `.nam`. It is trained from the start of the input to 9
-  seconds before the end, and validated on those.
+  seconds before the end, and validated on those. NAM's own inputs begin with the same signal they end with: when the first 9
+  seconds are the validation again, training starts from second 10.
+- `--skip-start SECONDS` leaves out another part at the start of the input, for example the calibration signals of NAM's own input.
+  It becomes the start of `train_range`, and `every` follows the new number of steps.
 
 **In one go:** `bolt train INPUT.wav CAPTURE.wav` writes the job of a static model and trains it. The job goes in a folder named
 after the capture, next to it (`my-amp.wav` → `my-amp/job.json`, `my-amp/model.nam`); the WAVs stay where they are, so do not move
@@ -214,8 +217,8 @@ longer be compared.
 | Command | What it does |
 |---|---|
 | `bolt train JOB [--data DIR] [--epochs N] [--gpus 1\|2]` | trains, or resumes if there is a checkpoint |
-| `bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1\|2] [--name NAME] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...]` | a static model from two WAVs: makes the job, then trains it |
-| `bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]` | writes the job of a folder of captures |
+| `bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1\|2] [--name NAME] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...]` | a static model from two WAVs: makes the job, then trains it |
+| `bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]` | writes the job of a folder of captures |
 | `bolt check JOB [--data DIR] [--json]` | can the job be trained? Lists **all** the reasons why not, without using the GPU |
 | `bolt watch JOB` | follows a training of another process |
 | `bolt bench [--gpus 1\|2] [--seconds N] [--json]` | how fast this card trains, in 32 and 16 bit: about 40 s, needs no job. `--seconds`: length of each of the six measurements (5) |

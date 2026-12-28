@@ -4,7 +4,7 @@
 //       end of each epoch); if the checkpoint is already there, resumes from it. Progress in progress.json; command.json
 //       {"action": "pause"|"stop"} stops it (control.h)
 // bolt train INPUT.wav CAPTURE.wav [...]  the same from two WAVs: a static model, in a folder named after the capture (new_job.h)
-// bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]
+// bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]
 //       writes job.json for a folder of captures, or for a ParaNAM Trainer project or dataset (new_job.h). --set: a value of the
 //       recipe, by its name in "training" (--set seed=1 --set loss.spectral_weight=0.001)
 // bolt check JOB [--data DIR] [--json]    can the job be trained? All the problems found; does not use the GPU
@@ -31,6 +31,7 @@
 //   --order FILE     batches chosen by a file, one per line
 //   --model FILE     writes the model with its initial weights and tensor shapes, without a GPU (tests/check_job.py)
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -1075,8 +1076,8 @@ int CheckJob(const pnam::fs::path& path, const pnam::fs::path& dataDir, bool jso
 int Usage()
 {
     std::fprintf(stderr, "usage: bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2]\n"
-                         "       bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1|2] [--name NAME] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...]\n"
-                         "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]\n"
+                         "       bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1|2] [--name NAME] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...]\n"
+                         "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]\n"
                          "       bolt check JOB [--data DIR] [--json]\n"
                          "       bolt watch JOB\n"
                          "       bolt eval MODEL.pnam DATA [--csv FILE] [--size full|lite] [--all] [--data DIR] [--threads N]\n"
@@ -1332,7 +1333,7 @@ bool ReadNewOptions(const std::vector<std::string>& args, size_t first, pnam::Ne
             *flag = true;
             continue;
         }
-        if ((option != "--name" && option != "--epochs" && option != "--delay" && option != "--set") || i + 1 == args.size())
+        if ((option != "--name" && option != "--epochs" && option != "--delay" && option != "--skip-start" && option != "--set") || i + 1 == args.size())
         {
             std::fprintf(stderr, i + 1 == args.size() && option.starts_with("--") ? "%s: unknown, or its value is missing\n" : "unknown option: %s\n",
                 option.c_str());
@@ -1342,6 +1343,18 @@ bool ReadNewOptions(const std::vector<std::string>& args, size_t first, pnam::Ne
         if (option == "--name")
         {
             options.name = value;
+            continue;
+        }
+        if (option == "--skip-start")
+        {
+            double seconds = -1;
+            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), seconds, std::chars_format::fixed);
+            if (error != std::errc() || end != value.data() + value.size() || !(seconds >= 0 && seconds <= 1e6))
+            {
+                std::fprintf(stderr, "--skip-start: invalid value \"%s\", seconds are needed, for example 13\n", value.c_str());
+                return false;
+            }
+            options.skipStart = seconds;
             continue;
         }
         if (option == "--set")
@@ -1421,7 +1434,7 @@ int TrainPair(std::vector<std::string>& args)
             training.push_back(args[i]);
         if (!gpus)
             making.push_back(args[i]);
-        if (value && (gpus || epochs || args[i] == "--name" || args[i] == "--delay" || args[i] == "--set"))
+        if (value && (gpus || epochs || args[i] == "--name" || args[i] == "--delay" || args[i] == "--skip-start" || args[i] == "--set"))
         {
             i++;
             if (gpus || epochs)
@@ -1674,8 +1687,9 @@ int main(int argc, char** argv)
             || option == "--gpus" || option == "--check" || option == "--measure" || option == "--order" || option == "--model"));
         if (!known || i + 1 == args.size())
         {
-            if (option == "--set")
-                std::fprintf(stderr, "--set only works while a job is being made (bolt new, or bolt train with two WAVs): this one has its recipe in job.json\n");
+            if (option == "--set" || option == "--skip-start")
+                std::fprintf(stderr, "%s only works while a job is being made (bolt new, or bolt train with two WAVs): this one has its %s in job.json\n",
+                    option.c_str(), option == "--set" ? "recipe" : "train_range");
             else
                 std::fprintf(stderr, known ? "%s: missing value\n" : "unknown option: %s\n", option.c_str());
             return Usage();

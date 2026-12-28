@@ -14,6 +14,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -31,6 +32,7 @@ struct NewOptions
     long long delay = 0;    // samples, only for captures described by their names
     bool fullOnly = false, half = false, force = false;
     std::vector<std::pair<std::string, Json>> set;    // --set: recipe values, by their name in "training" (loss.spectral_weight)
+    std::optional<double> skipStart;    // seconds of the input left out at the start; not given = the usual of each kind of job
 };
 
 struct NewResult
@@ -68,7 +70,7 @@ public:
         {
             Fail(fs::exists(folder / "job.json"), Utf8(folder) + " already exists and is not a Bolt job: rename it, or the capture");
             Fail(SameFiles(folder, input, capture), Utf8(folder) + " holds the job of other files: rename it, or the capture");
-            Fail(options.name.empty() && !options.delay && !options.fullOnly && !options.half && options.set.empty(),
+            Fail(options.name.empty() && !options.delay && !options.fullOnly && !options.half && options.set.empty() && !options.skipStart,
                 Utf8(folder) + " already holds this job: only --epochs and --gpus can change (to start again, rename or delete the folder)");
             NewResult result;
             result.file = folder / "job.json";
@@ -246,7 +248,7 @@ private:
         row.input = input;
         row.controls = Json::object();
         row.delay = options.delay;
-        row.stop = TrainStop;    // like ParaNAM Trainer: from the start of the input
+        row.stop = TrainStop;    // from the start of the input, unless it repeats the validation: see Write()
         train = { row };
         row.start = TrainStop, row.stop = Json();
         validation = { row };
@@ -646,6 +648,26 @@ private:
             result.notes.push_back(Count(before - validation.size(), "silent validation") + " left out: there is no ESR on silence");
     }
 
+    // NAM's own inputs begin with the same signal as their last seconds, which are the validation: training on it would be
+    // training on the validation. Is this input like that, and long enough to leave the start out?
+    bool RepeatsValidation(const std::string& input) const
+    {
+        try
+        {
+            const fs::path path = folder / fs::u8path(input);
+            const WavInfo info = ProbeWav(path);
+            const size_t part = (size_t)(-TrainStop * info.rate);
+            if (!info.Readable() || info.frames < (size_t)((TrainStart - TrainStop) * info.rate) + std::llabs(options.delay) + ReceptiveField + batch * window)
+                return false;
+            const Vector samples = ReadWav(path, (int)info.rate);
+            return std::equal(samples.begin(), samples.begin() + part, samples.end() - part, [](float a, float b) { return std::fabs(a - b) < Silence; });
+        }
+        catch (const std::exception&)
+        {
+            return false;    // the check of the finished job says it better
+        }
+    }
+
     static Json Whole(double value) { return value == std::floor(value) && std::fabs(value) < 1e15 ? Json((long long)value) : Json(value); }
 
     static OrderedJson Range(const Row& row)
@@ -737,6 +759,18 @@ private:
             throw JobError({ train.empty() ? "no training captures" : "no validation that is not silent: without an ESR no model can be chosen" });
         if (!options.name.empty())
             metadata["name"] = options.name;
+
+        if (options.skipStart)
+        {
+            for (Row& row : train)
+                row.start = *options.skipStart > 0 ? Whole(*options.skipStart) : Json();
+            result.notes.push_back("training from second " + Whole(*options.skipStart).dump() + " of the input");
+        }
+        else if (isStatic && RepeatsValidation(train.front().input))
+        {
+            train.front().start = TrainStart;
+            result.notes.push_back("training from second " + Whole(TrainStart).dump() + ": the input begins with the same signal as the validation");
+        }
 
         int rate = 48000;
         if (const fs::path input = folder / fs::u8path(train.front().input); fs::exists(input))
