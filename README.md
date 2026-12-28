@@ -48,7 +48,8 @@ bolt train my-pedal      # writes my-pedal/model.pnam
 bolt train input.wav my-amp.wav      # writes my-amp/model.nam
 ```
 
-Run it again to go on after a stop, or with a higher `--epochs` to train longer.
+Run it again to go on after a stop, or with a higher `--epochs` to train longer. To try another recipe: `--set seed=1`,
+`--set loss.spectral_weight=0.001`... ([docs/job.md](docs/job.md)).
 
 If you captured with ParaNAM Trainer, point `bolt new` at the project folder instead: nothing to rename, and delays are already
 measured, and a Linear Volume keeps its measured curve. Tried on a real project: a fuzz recorded with its Tone, Sustain and Volume.

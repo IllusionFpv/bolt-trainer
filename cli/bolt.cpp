@@ -4,8 +4,9 @@
 //       end of each epoch); if the checkpoint is already there, resumes from it. Progress in progress.json; command.json
 //       {"action": "pause"|"stop"} stops it (control.h)
 // bolt train INPUT.wav CAPTURE.wav [...]  the same from two WAVs: a static model, in a folder named after the capture (new_job.h)
-// bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]
-//       writes job.json for a folder of captures, or for a ParaNAM Trainer project or dataset (new_job.h)
+// bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]
+//       writes job.json for a folder of captures, or for a ParaNAM Trainer project or dataset (new_job.h). --set: a value of the
+//       recipe, by its name in "training" (--set seed=1 --set loss.spectral_weight=0.001)
 // bolt check JOB [--data DIR] [--json]    can the job be trained? All the problems found; does not use the GPU
 // bolt watch JOB                          follows a running training, also one of another process
 // bolt eval MODEL.pnam DATA [--csv FILE] [--size full|lite] [--all] [--data DIR] [--threads N]
@@ -1073,8 +1074,8 @@ int CheckJob(const pnam::fs::path& path, const pnam::fs::path& dataDir, bool jso
 int Usage()
 {
     std::fprintf(stderr, "usage: bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2]\n"
-                         "       bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1|2] [--name NAME] [--delay SAMPLES] [--full-only] [--16bit]\n"
-                         "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--force]\n"
+                         "       bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1|2] [--name NAME] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...]\n"
+                         "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]\n"
                          "       bolt check JOB [--data DIR] [--json]\n"
                          "       bolt watch JOB\n"
                          "       bolt eval MODEL.pnam DATA [--csv FILE] [--size full|lite] [--all] [--data DIR] [--threads N]\n"
@@ -1293,7 +1294,7 @@ bool ReadNewOptions(const std::vector<std::string>& args, size_t first, pnam::Ne
             *flag = true;
             continue;
         }
-        if ((option != "--name" && option != "--epochs" && option != "--delay") || i + 1 == args.size())
+        if ((option != "--name" && option != "--epochs" && option != "--delay" && option != "--set") || i + 1 == args.size())
         {
             std::fprintf(stderr, i + 1 == args.size() && option.starts_with("--") ? "%s: unknown, or its value is missing\n" : "unknown option: %s\n",
                 option.c_str());
@@ -1303,6 +1304,25 @@ bool ReadNewOptions(const std::vector<std::string>& args, size_t first, pnam::Ne
         if (option == "--name")
         {
             options.name = value;
+            continue;
+        }
+        if (option == "--set")
+        {
+            const size_t equals = value.find('=');
+            const std::string name = value.substr(0, equals);
+            if (equals == std::string::npos || equals + 1 == value.size() || name.empty() || name.front() == '.' || name.back() == '.'
+                || name.find("..") != std::string::npos)
+            {
+                std::fprintf(stderr, "--set: \"%s\" should be name=value, for example loss.spectral_weight=0.001\n", value.c_str());
+                return false;
+            }
+            if (name == "epochs" || name == "half_precision")    // one way only to say it
+            {
+                std::fprintf(stderr, "--set %s: use %s\n", name.c_str(), name == "epochs" ? "--epochs" : "--16bit");
+                return false;
+            }
+            pnam::Json parsed = pnam::Json::parse(value.substr(equals + 1), nullptr, false);
+            options.set.push_back({ name, parsed.is_discarded() ? pnam::Json(value.substr(equals + 1)) : std::move(parsed) });    // a word: mse
             continue;
         }
         const bool negative = option == "--delay" && value.starts_with("-");
@@ -1363,7 +1383,7 @@ int TrainPair(std::vector<std::string>& args)
             training.push_back(args[i]);
         if (!gpus)
             making.push_back(args[i]);
-        if (value && (gpus || epochs || args[i] == "--name" || args[i] == "--delay"))
+        if (value && (gpus || epochs || args[i] == "--name" || args[i] == "--delay" || args[i] == "--set"))
         {
             i++;
             if (gpus || epochs)
@@ -1614,7 +1634,10 @@ int main(int argc, char** argv)
             || option == "--gpus" || option == "--check" || option == "--measure" || option == "--order" || option == "--model"));
         if (!known || i + 1 == args.size())
         {
-            std::fprintf(stderr, known ? "%s: missing value\n" : "unknown option: %s\n", option.c_str());
+            if (option == "--set")
+                std::fprintf(stderr, "--set only works while a job is being made (bolt new, or bolt train with two WAVs): this one has its recipe in job.json\n");
+            else
+                std::fprintf(stderr, known ? "%s: missing value\n" : "unknown option: %s\n", option.c_str());
             return Usage();
         }
         const std::string value = args[++i];

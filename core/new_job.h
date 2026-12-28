@@ -30,6 +30,7 @@ struct NewOptions
     size_t epochs = 100;
     long long delay = 0;    // samples, only for captures described by their names
     bool fullOnly = false, half = false, force = false;
+    std::vector<std::pair<std::string, Json>> set;    // --set: recipe values, by their name in "training" (loss.spectral_weight)
 };
 
 struct NewResult
@@ -67,7 +68,7 @@ public:
         {
             Fail(fs::exists(folder / "job.json"), Utf8(folder) + " already exists and is not a Bolt job: rename it, or the capture");
             Fail(SameFiles(folder, input, capture), Utf8(folder) + " holds the job of other files: rename it, or the capture");
-            Fail(options.name.empty() && !options.delay && !options.fullOnly && !options.half,
+            Fail(options.name.empty() && !options.delay && !options.fullOnly && !options.half && options.set.empty(),
                 Utf8(folder) + " already holds this job: only --epochs and --gpus can change (to start again, rename or delete the folder)");
             NewResult result;
             result.file = folder / "job.json";
@@ -692,13 +693,46 @@ private:
                 continue;
             const auto [start, stop] = Bounds({ { "start_seconds", row.start }, { "stop_seconds", row.stop } }, (long long)ProbeWav(file).frames, rate);
             const long long length = stop - start - std::llabs(row.delay) - (long long)ReceptiveField + 1;
-            steps += (size_t)std::max(0ll, length) / Window / Batch;
+            steps += (size_t)std::max(0ll, length) / window / batch;
         }
         return std::max<size_t>(1, steps);
     }
 
+    // A whole number given with --set, needed before the job is written. A wrong one is left to the check
+    size_t Given(const std::string& name, size_t otherwise) const
+    {
+        for (const auto& [key, value] : options.set)
+            if (key == name && value.is_number_unsigned() && value.get<size_t>() > 0)
+                otherwise = value.get<size_t>();
+        return otherwise;
+    }
+
+    // --set, over the recipe just written: the check of the job finds unknown names and wrong values
+    void Apply(OrderedJson& training)
+    {
+        for (const auto& [name, value] : options.set)
+            if (name == "loss.waveform" && value == "mse")    // these belong to dual_file_esr
+                for (const char* key : { "pre_emphasis", "raw_weight", "floor_db", "scale" })
+                    training["loss"].erase(key);
+        for (const auto& [name, value] : options.set)
+        {
+            OrderedJson* place = &training;
+            for (size_t at = 0; at <= name.size();)
+            {
+                const size_t end = std::min(name.find('.', at), name.size());
+                Fail(place->is_object() || place->is_null(), "--set " + name + ": there is nothing inside \"" + name.substr(0, at ? at - 1 : 0) + "\"");
+                place = &(*place)[name.substr(at, end - at)];
+                at = end + 1;
+            }
+            *place = OrderedJson(value);
+            result.notes.push_back("recipe: " + name + " = " + value.dump());
+        }
+    }
+
     void Write()
     {
+        batch = Given("batch", batch);
+        window = Given("window", window);
         if (train.empty() || validation.empty())
             throw JobError({ train.empty() ? "no training captures" : "no validation that is not silent: without an ESR no model can be chosen" });
         if (!options.name.empty())
@@ -729,7 +763,7 @@ private:
         job["data"] = { { "sample_rate", rate }, { "folder", "." }, { "input", input }, { "train_range", trainRange },
             { "validation_range", validationRange }, { "train", Rows(train, input, trainRange) },
             { "validation", Rows(validation, input, validationRange) } };
-        job["training"] = { { "epochs", options.epochs }, { "seed", 938 }, { "batch", Batch }, { "window", Window },
+        job["training"] = { { "epochs", options.epochs }, { "seed", 938 }, { "batch", batch }, { "window", window },
             { "half_precision", options.half }, { "network_rate", rates(0.004) }, { "hypernetwork_rate", rates(0.001) },
             { "weight_decay", 4e-5 }, { "clip", 1.0 },
             { "loss", { { "waveform", "dual_file_esr" }, { "pre_emphasis", 0.0 }, { "raw_weight", 1.0 }, { "floor_db", 80 }, { "scale", 1.0 },
@@ -739,10 +773,12 @@ private:
             // ParaNAM Trainer's recipe for static models: its learning rate falls once per epoch
             job["model"] = { { "type", "a2" }, { "widths", widths }, { "head_scale", 0.01 } };
             job.erase("controls");
-            job["training"] = { { "epochs", options.epochs }, { "seed", 938 }, { "batch", Batch }, { "window", Window },
+            job["training"] = { { "epochs", options.epochs }, { "seed", 938 }, { "batch", batch }, { "window", window },
                 { "half_precision", options.half }, { "network_rate", { { "start", 0.004 }, { "factor", 0.994 }, { "every", steps } } },
                 { "weight_decay", 3.17e-7 }, { "loss", { { "waveform", "mse" }, { "spectral_weight", 0.0005 } } } };
         }
+
+        Apply(job["training"]);
 
         const fs::path draft = folder / "job.json.new";
         try
@@ -784,7 +820,7 @@ private:
         result.notes.insert(result.notes.begin(), notes.begin(), notes.end());
     }
 
-    static constexpr size_t Batch = 16, Window = 8192;
+    size_t batch = 16, window = 8192;
 
     const NewOptions& options;
     fs::path folder, manifest;
