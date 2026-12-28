@@ -1281,6 +1281,15 @@ bool ReadNewOptions(const std::vector<std::string>& args, size_t first, pnam::Ne
     return true;
 }
 
+// What a job just made says about itself
+void PrintNotes(const pnam::NewResult& made, const pnam::NewOptions& options)
+{
+    for (const std::string& note : made.notes)
+        std::printf("  %s\n", note.c_str());
+    if (!made.source.empty() && !options.half)
+        std::printf("  32-bit training. 16-bit is usually faster: add --16bit when you make the job\n");
+}
+
 int NewJob(const std::vector<std::string>& args)
 {
     pnam::NewOptions options;
@@ -1293,8 +1302,7 @@ int NewJob(const std::vector<std::string>& args)
         made = pnam::JobMaker::Make(args[0], options, std::ref(loading));
     }
     std::printf("Job written from: %s\n", made.source.c_str());
-    for (const std::string& note : made.notes)
-        std::printf("  %s\n", note.c_str());
+    PrintNotes(made, options);
     std::printf("\nTo train it: bolt train \"%s\"\n", args[0].c_str());
     return 0;
 }
@@ -1335,8 +1343,7 @@ int TrainPair(std::vector<std::string>& args)
             made = pnam::JobMaker::MakePair(args[0], args[1], options, std::ref(loading));
         }
         std::printf("Job: %s%s\n", pnam::Utf8(made.file).c_str(), made.source.empty() ? " (already there)" : "");
-        for (const std::string& note : made.notes)
-            std::printf("  %s\n", note.c_str());
+        PrintNotes(made, options);
         std::fflush(stdout);
         args = { made.file.parent_path().string() };
         args.insert(args.end(), training.begin(), training.end());
