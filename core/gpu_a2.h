@@ -195,6 +195,9 @@ public:
 
     StepTimes times;
 
+    // The MRSTFT with spectral convergence (as usual) or with the log magnitude alone. Before the first step
+    void SetSpectralConvergence(bool on) { convergence = on; keys.clear(); }
+
     // The batch split across devices: this one does a part of `whole` windows in total
     void SetSplit(size_t whole) { total = whole; keys.clear(); }
 
@@ -328,6 +331,7 @@ private:
     }
 
     size_t total = 0;    // 0: the batch is all here
+    bool convergence = true;
     struct { size_t slot = 0; double weight = 0; } current;
     bool fresh = true;
 
@@ -337,11 +341,20 @@ private:
             throw std::runtime_error(what);
     }
 
-    void SetTerm(double weight)
+    cpugrad::LossTerm SpectralTerm(double weight) const
     {
         cpugrad::LossTerm term = cpugrad::ParseLossSpec("mrstft:1:sc=1").front();
         term.Weight = weight;
-        mrStft->SetTerm(term);
+        // Off: too small to count, but not 0. With 0 cpugrad takes another path, which needs the spectra of every window
+        // computed beforehand. So it costs the same with and without
+        if (!convergence)
+            term.Params["sc"] = 1e-30;
+        return term;
+    }
+
+    void SetTerm(double weight)
+    {
+        mrStft->SetTerm(SpectralTerm(weight));
     }
 
     void SetOffsets(const size_t* starts)
@@ -364,9 +377,7 @@ private:
 
     void RecordSpectral(double weight, uint32_t targetShift)
     {
-        cpugrad::LossTerm term = cpugrad::ParseLossSpec("mrstft:1:sc=1").front();
-        term.Weight = weight;
-        mrStft->SetTerm(term);
+        mrStft->SetTerm(SpectralTerm(weight));
         mrStft->Record(offsetsTable, 0, output, dOutput, targetShift, batch, 1.0 / (double)batch);
     }
 
