@@ -10,6 +10,8 @@ So each seed is trained by both, and the answer is "better" or "worse" only if t
 otherwise it is "not known", and it takes more seeds. The ESR is the best epoch's, as in the model Bolt keeps.
 
 It takes 2 x seeds trainings, one at a time: use a real but small dataset. If interrupted, the same command goes on from there.
+Keep the same --out for every try: a training already done (same program, job, data and seed) is not repeated, so from the second
+change on only the new version is trained.
 --epochs shortens the training without touching the decay of the learning rate. Standard library only."""
 
 import argparse
@@ -52,8 +54,21 @@ def measured_on(job: dict) -> list:
             [{**v, "file": digest(folder / v["file"])} for v in data["validation"]]]
 
 
-def train(exe: Path, exe_hash: str, job: dict, folder: Path) -> dict:
-    """Best ESR of each size. A finished training is not repeated, an interrupted one goes on from its checkpoint."""
+def fingerprint(exe_hash: str, job: dict) -> str:
+    """The same only for the same program, job and sound files: the name of the folders of its trainings."""
+    data = job["data"]
+    folder = Path(data["folder"])
+    files = [data["input"], *(row["file"] for split in ("train", "validation") for row in data[split])]
+    if job["training"].get("initial_weights"):
+        files.append(job["training"]["initial_weights"])    # absolute: it stays as it is
+    # the seed is in the name of the folder
+    recipe = {**job, "training": {k: v for k, v in job["training"].items() if k != "seed"}}
+    known = json.dumps([exe_hash, recipe, [digest(folder / file) for file in files]], sort_keys=True)
+    return hashlib.sha256(known.encode()).hexdigest()[:12]
+
+
+def train(exe: Path, exe_hash: str, job: dict, folder: Path) -> tuple[dict, bool]:
+    """Best ESR of each size, and whether it was already there. A finished training is not repeated, an interrupted one goes on from its checkpoint."""
     folder.mkdir(parents=True, exist_ok=True)
     wanted = {"exe": exe_hash, "job": job}
     made_by = folder / "made_by.json"
@@ -70,7 +85,8 @@ def train(exe: Path, exe_hash: str, job: dict, folder: Path) -> dict:
         file = folder / "progress.json"
         return json.loads(file.read_text("utf-8")) if file.is_file() else {}
 
-    if progress().get("status") != "completed":
+    ready = progress().get("status") == "completed"
+    if not ready:
         with (folder / "train.log").open("ab") as log:
             code = subprocess.run([str(exe), "train", str(folder)], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode
         if code or progress().get("status") != "completed":
@@ -81,7 +97,7 @@ def train(exe: Path, exe_hash: str, job: dict, folder: Path) -> dict:
         values = [e[side] for e in history if isinstance(e.get(side), (int, float))]
         if values:
             best[side] = min(values)
-    return best
+    return best, ready
 
 
 def compare(a: list[float], b: list[float]) -> tuple[str, str]:
@@ -132,18 +148,21 @@ def main() -> int:
         for job in jobs.values():
             job["training"]["epochs"] = args.epochs
 
-    print(f"{2 * len(seeds)} trainings of {jobs['A']['training']['epochs']} epochs (B: {jobs['B']['training']['epochs']}), in {args.out.resolve()}", flush=True)
+    print(f"Up to {2 * len(seeds)} trainings of {jobs['A']['training']['epochs']} epochs (B: {jobs['B']['training']['epochs']}), in {args.out.resolve()}", flush=True)
+    names = {name: fingerprint(hashes[name], job) for name, job in jobs.items()}
+    for name in names:
+        print(f"  {name}: {exes[name]}, folders {names[name]}-seed*", flush=True)
     found = {"A": [], "B": []}
     for seed in seeds:
         for name in ("A", "B"):
             job = {**jobs[name], "training": {**jobs[name]["training"], "seed": seed}}
             began = time.time()
-            best = train(exes[name], hashes[name], job, args.out.resolve() / f"{name}-seed{seed}")
+            best, ready = train(exes[name], hashes[name], job, args.out.resolve() / f"{names[name]}-seed{seed}")
             found[name].append(best)
             print(f"  seed {seed:<6} {name}  " + "  ".join(f"{side} {value:.5f}" for side, value in best.items())
-                  + f"  ({time.time() - began:.0f} s)", flush=True)
+                  + ("  (already done)" if ready else f"  ({time.time() - began:.0f} s)"), flush=True)
 
-    result = {"seeds": seeds, "esr": found, "verdict": {}}
+    result = {"a": {"program": str(exes["A"]), "folders": names["A"]}, "b": {"program": str(exes["B"]), "folders": names["B"]}, "seeds": seeds, "esr": found, "verdict": {}}
     for side in ("full", "lite"):
         if not all(side in best for best in found["A"] + found["B"]):
             continue
@@ -153,7 +172,7 @@ def main() -> int:
         print(f"\n{side.capitalize()}: B is {verdict.upper()}\n  {why}")
         for name, values in (("A", a), ("B", b)):
             print(f"  {name}: mean {statistics.mean(values):.5f}, from {min(values):.5f} to {max(values):.5f}")
-    (args.out / "result.json").write_text(json.dumps(result, indent=1) + "\n", "utf-8")
+    (args.out / f"result-{names['A']}-{names['B']}.json").write_text(json.dumps(result, indent=1) + "\n", "utf-8")
     return 0
 
 
