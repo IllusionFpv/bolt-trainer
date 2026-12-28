@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
 """Bolt's job (job.json, docs/job.md): model, initial weights and checks. No GPU, standard library only.
 
   python check_job.py PATH/bolt.exe [TEMPLATE.json ...]

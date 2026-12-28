@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // The sounds of the screen: a new best ESR, the end of the training, and the riff of the pedal that turns on. Off unless the user turns them on. They are WAVs next to
 // the program (resources/sound_*.wav). Without them, or without a way to play them, there is just no sound.

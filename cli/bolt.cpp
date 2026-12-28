@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2]
 //       trains the job (job.json, docs/job.md). Writes next to it: model.pnam (the best one) and checkpoint.bin (at the

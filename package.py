@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
 # SPDX-License-Identifier: GPL-3.0-only
 """Makes the zip to download: python package.py [BUILD_FOLDER] -> BUILD_FOLDER/bolt-windows-x64.zip (Linux: bolt-linux-x64.zip)
 

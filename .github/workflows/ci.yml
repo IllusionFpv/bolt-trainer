@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
 # SPDX-License-Identifier: GPL-3.0-only
 # Linux: build and all the tests, training included, on Mesa's software Vulkan (the runners have no GPU).
 # Linux zip: built on an older Ubuntu, so that it also runs on systems that are not recent; the tests run on the program unzipped. The

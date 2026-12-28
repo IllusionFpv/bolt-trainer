@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
 """Loudness and gain from bolt against those ParaNAM Trainer wrote in a .pnam.
 
   python compare_export.py PATH/bolt.exe JOB DATA FILE.pnam

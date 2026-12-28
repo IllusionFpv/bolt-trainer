@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // The .pnam (as ParaNAM Trainer writes it: fast_cpu_training.py and export_metadata.py), loudness and gain for the
 // metadata (nam/models/base.py) and the checkpoint to resume from.

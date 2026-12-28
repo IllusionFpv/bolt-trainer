@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // bolt new: writes job.json for a folder of captures (docs/job.md, "Making a job"). Three sources, in this order:
 //   a ParaNAM Trainer project (capture_project.json for the controls, data.json for the captures)

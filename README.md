@@ -191,3 +191,16 @@ there: measure it with `bolt bench` on a real card, before and after.
   dataset. With the same `--out`, those already done are not repeated.
 - `watch_logs.py NAME=FILE.log ...`: follows a comparison between trainers live.
 - In the test programs `PNAM_16BIT=1` turns 16-bit on.
+
+## Using Bolt's code in your project
+
+Bolt is GPL-3.0: you can use, change and redistribute its code, also in part, under the terms of that license. They include
+keeping the copyright and license notices, saying that you changed the files, and giving the source under the GPL too.
+
+If you use parts of Bolt, we also ask you to name it where your users can see it (README, credits or "about" page), with a
+link and what you took. This is a request, not an extra condition of the license. For example:
+
+> Parts of the training engine are adapted from [Bolt](https://github.com/IllusionFpv/bolt-trainer) by IllusionFpv (GPL-3.0).
+
+Some of Bolt comes from other projects, such as the A2 model (`core/a2.h`), by Mike Oliphant: if you use those parts, credit
+their authors too. They are listed in [THIRD_PARTY.md](THIRD_PARTY.md).

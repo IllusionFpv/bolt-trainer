@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
 """Outputs and gradients of our A2 step against ParaNAM Trainer's Vulkan engine, with the same weights.
 
 With the trainer's Python: python compare_engine.py PATH/a2_step.exe

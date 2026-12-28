@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // The A2 on the GPU (gpugrad) with ONE set of weights for the whole batch, written from outside at every step (by the
 // hypernetwork), and the gradients read back. Weights and gradients are flat vectors in the order of .nam files.

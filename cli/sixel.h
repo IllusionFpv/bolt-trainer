@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // A canvas with indexed colors and its sixel encoding (images in the terminal), for the screen.
 #pragma once

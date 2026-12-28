@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // The training screen in the terminal: bars, speed, ESR with its curve, pause and stop from the keyboard. Only when the
 // output is a terminal (when it goes to a file, the usual lines are printed). PNAM_SCREEN=0 turns it off, PNAM_SCREEN=1

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // dual_step [STEPS]: a whole step with the batch on one device against the batch split in two (same GPU opened
 // twice, or two GPUs with PNAM_SECOND=1): difference of the summed gradients and it/s.
 #include <chrono>

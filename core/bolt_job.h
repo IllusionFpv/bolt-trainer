@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // Bolt's job (job.json, docs/job.md): checks every entry, builds the .pnam model and the initial weights.
 // An unknown key is an error; problems are all collected instead of stopping at the first one.
