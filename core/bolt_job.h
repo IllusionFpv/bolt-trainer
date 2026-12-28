@@ -667,7 +667,7 @@ private:
         if (job.isStatic)
         {
             // One capture, brought to -18 dBFS: there are no levels to balance
-            if (!check.Keys(loss, where, { "waveform", "spectral_weight" }, {}))
+            if (!check.Keys(loss, where, { "waveform", "spectral_weight" }, { "spectral_convergence" }))
                 return;
             check.Text(loss, "waveform", where, "mse", { "mse" });
             job.waveform = "mse";
@@ -680,8 +680,8 @@ private:
             return;
         const bool dual = waveform == "dual_file_esr";
         if (!(dual ? check.Keys(loss, where, { "waveform", "spectral_weight", "pre_emphasis", "raw_weight", "floor_db", "scale" },
-                         { "level_exponent", "mute_reference_level" })
-                   : check.Keys(loss, where, { "waveform", "spectral_weight" }, { "level_exponent", "mute_reference_level" })))
+                         { "spectral_convergence", "level_exponent", "mute_reference_level" })
+                   : check.Keys(loss, where, { "waveform", "spectral_weight" }, { "spectral_convergence", "level_exponent", "mute_reference_level" })))
             return;
         job.waveform = waveform;
         ReadSpectral(loss, where);
@@ -697,6 +697,7 @@ private:
     void ReadSpectral(const Json& loss, const std::string& where)
     {
         job.mrstftWeight = check.Number(loss, "spectral_weight", where, 0, 0, 1e6);
+        job.spectralConvergence = check.Flag(loss, "spectral_convergence", where, true);
         if (job.mrstftWeight > 0 && job.frames <= 1024)
             check.Say("training.window", "the spectral loss needs more than 1024 samples");
     }

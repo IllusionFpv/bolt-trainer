@@ -755,6 +755,12 @@ def making(exe) -> Tests:
             wanted["seed"], wanted["clip"], wanted["loss"]["spectral_weight"], wanted["network_rate"]["start"] = 1, None, 0.001, 0.002
             test("set: only those values change", job["training"] == wanted and {**job, "training": 0} == {**usual, "training": 0}, job["training"])
             test("set: it says so", "recipe: loss.spectral_weight = 0.001" in r.stdout, r.stdout)
+        for folder in plain, one:
+            r, job = new(folder, "--force", "--set", "loss.spectral_convergence=false")
+            test(f"set: no spectral convergence, {folder.name}", bool(job) and job["training"]["loss"]["spectral_convergence"] is False
+                 and run(exe, "check", folder).returncode == 0, r.stderr)
+            r, _ = new(folder, "--force", "--set", "loss.spectral_convergence=0")
+            test(f"set: spectral convergence is true or false, {folder.name}", r.returncode == 3 and "spectral_convergence" in r.stderr, r.stderr)
         r, job = new(plain, "--force", "--set", "loss.waveform=mse")
         test("set: another loss, without what belonged to the first", bool(job) and job["training"]["loss"] == {"waveform": "mse", "spectral_weight": 0.0005}, r.stderr)
         r, job = new(one, "--force", "--set", "batch=4", "--set", "window=4096")
@@ -789,14 +795,14 @@ def making(exe) -> Tests:
         flat = lambda values, name="": {k: v for key, value in values.items() for k, v in
                                        (flat(value, f"{name}{key}.") if isinstance(value, dict) else {name + key: value}).items()}
         recipe, static = flat(usual["training"]), flat(new(one, "--force")[1]["training"])
-        test("help recipe: every value of a job", r.returncode == 0 and set(recipe) - {"epochs", "half_precision"} == {n for n, _, _ in rows} - {"loss.level_exponent"},
+        test("help recipe: every value of a job", r.returncode == 0 and set(recipe) - {"epochs", "half_precision"} == {n for n, _, _ in rows} - {"loss.level_exponent", "loss.spectral_convergence"},
              set(recipe) ^ {n for n, _, _ in rows})
         for name, values, default in rows:
             if name.endswith(".every"):
                 continue
             said = dict(re.findall(r"(static|parametric): ([^;]+)", default)) or {"static": default, "parametric": default}
-            read = lambda text: json.loads(text) if re.match(r"[-\d]|null", text) else text
-            test(f"help recipe: default of {name}", read(said["parametric"]) == recipe.get(name, 0) and (name not in static or r.stdout.index("\n" + name) > r.stdout.index("Only for parametric") or read(said["static"]) == static[name]),
+            read = lambda text: json.loads(text) if re.match(r"[-\d]|null|true", text) else text
+            test(f"help recipe: default of {name}", read(said["parametric"]) == recipe.get(name, name == "loss.spectral_convergence" or 0) and (name not in static or r.stdout.index("\n" + name) > r.stdout.index("Only for parametric") or read(said["static"]) == static[name]),
                  (default, recipe.get(name), static.get(name)))
             limits = re.match(r"([\d.]+) to ([\d.]+)", values)
             if limits:

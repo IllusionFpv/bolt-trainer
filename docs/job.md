@@ -128,6 +128,7 @@ A real example (a TS808), shortened:
 | `loss.waveform` | `mse` or `dual_file_esr` (with `pre_emphasis`, `raw_weight`, `floor_db`, `scale`) |
 | `loss.level_exponent` | weighs each capture by its level; absent = no. `mute_reference_level`: silent captures count as if at -18 dBFS |
 | `loss.spectral_weight` | weight of the MRSTFT; 0 = off |
+| `loss.spectral_convergence` | optional: `false` = the MRSTFT without its spectral convergence, only the log magnitude (nam-cpu-trainer's usual loss). Same speed; the ESR is usually worse |
 | `half_precision` | 16-bit activations and layer gradients |
 
 ### Static models (`.nam`)

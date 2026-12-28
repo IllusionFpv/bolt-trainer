@@ -203,7 +203,7 @@ std::vector<std::string> Recipe(const pnam::Job& job)
     else if (job.levelExponent != 0)
         loss += std::format(" (level exponent {:g})", job.levelExponent);
     rows.push_back(loss);
-    rows.push_back("MRSTFT: " + (job.mrstftWeight > 0 ? std::format("{:g}, with spectral convergence", job.mrstftWeight) : "off"));
+    rows.push_back("MRSTFT: " + (job.mrstftWeight > 0 ? std::format("{:g}, {} spectral convergence", job.mrstftWeight, job.spectralConvergence ? "with" : "without") : "off"));
     return rows;
 }
 
@@ -251,17 +251,21 @@ public:
         if (job.active[0] && job.active[1] && !second && pnam::GpuPair<3, 8>::Fits(device, job.batch, job.frames))
         {
             both = std::make_unique<pnam::GpuPair<3, 8>>(device, job.batch, job.frames, job.headScale[0], job.headScale[1], job.half);
+            both->GetFirst().SetSpectralConvergence(job.spectralConvergence);
+            both->GetSecond().SetSpectralConvergence(job.spectralConvergence);
             both->SetData(data.values.data(), data.values.size());
             return;
         }
         if (job.active[0])
         {
             lite = std::make_unique<pnam::GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half);
+            lite->SetSpectralConvergence(job.spectralConvergence);
             lite->SetData(data.values.data(), data.values.size());
         }
         if (job.active[1])
         {
             full = std::make_unique<pnam::GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half);
+            full->SetSpectralConvergence(job.spectralConvergence);
             full->SetData(data.values.data(), data.values.size());
         }
         if (second)
@@ -270,6 +274,7 @@ public:
                 {
                     using A2 = typename std::decay_t<decltype(pair)>::element_type;
                     pair = std::make_unique<A2>(on, job.batch / 2, job.frames, headScale, job.half);
+                    pair->SetSpectralConvergence(job.spectralConvergence);
                     pair->SetData(data.values.data(), data.values.size());
                     pair->SetSplit(job.batch);
                 };
@@ -1096,27 +1101,28 @@ int RecipeHelp()
     std::printf("%s", R"(The recipe, for bolt new and bolt train INPUT.wav CAPTURE.wav: --set NAME=VALUE, as many times as needed.
 The same names are in "training" in job.json. To change a job that is already there, edit that file.
 
-NAME                      VALUES                       DEFAULT
-seed                      0 to 4294967295              938
-batch                     1 to 1024                    16
-window                    64 to 1048576 samples (1)    8192
-network_rate.start        0 to 1                       0.004
-network_rate.factor       0 to 1                       0.994
-network_rate.every        steps, above 0               static: an epoch; parametric: from the data (2)
-weight_decay              0 to 1                       static: 3.17e-07; parametric: 4e-05
-clip                      above 0, or null = off       static: null; parametric: 1
-loss.spectral_weight      0 or more, 0 = no MRSTFT     0.0005
+NAME                        VALUES                       DEFAULT
+seed                        0 to 4294967295              938
+batch                       1 to 1024                    16
+window                      64 to 1048576 samples (1)    8192
+network_rate.start          0 to 1                       0.004
+network_rate.factor         0 to 1                       0.994
+network_rate.every          steps, above 0               static: an epoch; parametric: from the data (2)
+weight_decay                0 to 1                       static: 3.17e-07; parametric: 4e-05
+clip                        above 0, or null = off       static: null; parametric: 1
+loss.spectral_weight        0 or more, 0 = no MRSTFT     0.0005
+loss.spectral_convergence   true, false                  true
 
 Only for parametric models:
-hypernetwork_rate.start   0 to 1                       0.001
-hypernetwork_rate.factor  0 to 1                       0.994
-hypernetwork_rate.every   steps, above 0               from the data (2)
-loss.waveform             mse, dual_file_esr           dual_file_esr
-loss.level_exponent       0 to 10, 0 = off             0
-loss.pre_emphasis         0 to 1 (3)                   0
-loss.raw_weight           0 or more (3)                1
-loss.floor_db             0 to 300 (3)                 80
-loss.scale                above 0 (3)                  1
+hypernetwork_rate.start     0 to 1                       0.001
+hypernetwork_rate.factor    0 to 1                       0.994
+hypernetwork_rate.every     steps, above 0               from the data (2)
+loss.waveform               mse, dual_file_esr           dual_file_esr
+loss.level_exponent         0 to 10, 0 = off             0
+loss.pre_emphasis           0 to 1 (3)                   0
+loss.raw_weight             0 or more (3)                1
+loss.floor_db               0 to 300 (3)                 80
+loss.scale                  above 0 (3)                  1
 
 (1) more than 1024 with the MRSTFT    (2) follows batch and window    (3) only with dual_file_esr
 Every "every" steps the learning rate is multiplied by "factor". Epochs and precision have their own options: --epochs N, --16bit.

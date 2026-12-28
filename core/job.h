@@ -167,6 +167,7 @@ struct Job
     float headScale[2];
     size_t batch = 16, frames = 8192, epochs = 100;
     double audioRate = 0.004, hyperRate = 0.001, decay = 0, clip = 0, mrstftWeight = 0;
+    bool spectralConvergence = true;    // in the MRSTFT, besides the log magnitude
     double audioGamma = 1, hyperGamma = 1;    // learning rate decay, every stepSize updates
     double audioStepSize = 1, hyperStepSize = 1;    // may be fractional
     std::string waveform = "mse";
