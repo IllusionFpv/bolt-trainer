@@ -169,15 +169,51 @@ void Picture(pnam::Screen& screen, pnam::Job& job)
         };
 }
 
-// The rows of the [i] panel
-void Describe(pnam::Screen& screen, const pnam::Job& job, const pnam::fs::path& dir, const std::string& device)
+// The second row of the [i] panel. Not part of the recipe: it depends on the card and only changes the speed
+std::string UniformRow(const std::string& state) { return "uniform weights: " + state; }
+
+// The recipe, for the [i] panel
+std::vector<std::string> Recipe(const pnam::Job& job)
 {
-    screen.info = { "GPU: " + device,
+    auto rate = [](double start, double factor, const std::string& every) { return std::format("{:g}, x{:g} every {}", start, factor, every); };
+    auto steps = [](double count) { return std::format("{:g} steps", count); };
+    std::vector<std::string> rows = { std::format("batch: {}   NY: {} samples   seed: {}", job.batch, job.frames, job.seed),
+        "learning rate: " + rate(job.audioRate, job.audioGamma, job.isStatic && !job.native ? "epoch" : steps(job.audioStepSize)) };
+    if (!job.isStatic)
+    {
+        const size_t side = job.active[1] ? 1 : 0;
+        std::string shape;
+        const std::vector<size_t> widths(job.branches[side].widths.begin(), job.branches[side].widths.end());
+        for (size_t i = 1; i + 1 < widths.size(); i++)    // between the controls and the weights of the network
+            shape += (shape.empty() ? "" : ", ") + std::to_string(widths[i]);
+        size_t rank = 0;
+        const pnam::Json& map = job.payload.at("config").at("submodels").at(side).at("config").at("hypernet").at("delta_map");
+        for (const pnam::Json& target : map.is_object() ? map.at("targets") : map)
+            rank = std::max(rank, target.value("rank", (size_t)0));
+        rows.push_back("hypernetwork: " + shape + "   rank: " + std::to_string(rank));
+        rows.push_back("hypernetwork rate: " + rate(job.hyperRate, job.hyperGamma, steps(job.hyperStepSize)));
+    }
+    rows.push_back(std::format("weight decay: {:g}   clip: {}", job.decay, job.clip > 0 ? std::format("{:g}", job.clip) : "off"));
+    std::string loss = "loss: " + job.waveform;
+    if (job.waveform == "dual_file_esr")
+        loss += std::format(" (pre-emphasis {:g}, raw {:g}, floor {:g} dB, scale {:g})", job.preEmphasis, job.rawWeight, job.floorDb, job.lossScale);
+    else if (job.levelExponent != 0)
+        loss += std::format(" (level exponent {:g})", job.levelExponent);
+    rows.push_back(loss);
+    rows.push_back("MRSTFT: " + (job.mrstftWeight > 0 ? std::format("{:g}, with spectral convergence", job.mrstftWeight) : "off"));
+    return rows;
+}
+
+// The rows of the [i] panel
+void Describe(pnam::Screen& screen, const pnam::Job& job, const pnam::fs::path& dir, const std::string& device, const std::string& uniform)
+{
+    screen.info = { "GPU: " + device, UniformRow(uniform),
         std::string("network: ") + (!job.active[0] ? "Full only" : !job.active[1] ? "Lite only" : "Full + Lite")
             + (job.half ? "   16-bit activations" : "   32-bit"),
-        "captures: " + std::to_string(job.train.size()) + "   validations: " + std::to_string(job.validation.size()),
-        "batch: " + std::to_string(job.batch) + "   NY: " + std::to_string(job.frames) + " samples",
-        "job: " + pnam::Utf8(dir) };
+        "captures: " + std::to_string(job.train.size()) + "   validations: " + std::to_string(job.validation.size()) };
+    for (std::string& row : Recipe(job))
+        screen.info.push_back(std::move(row));
+    screen.info.push_back("job: " + pnam::Utf8(dir));
 }
 
 class Trainer
@@ -520,7 +556,8 @@ public:
 
     void WriteModel(const pnam::fs::path& path) const
     {
-        pnam::WriteAtomic(path, pnam::BuildPnam(job, best, "Bolt (" + DeviceName() + ")"));
+        pnam::WriteAtomic(path, pnam::BuildPnam(job, best, { { "backend", "Bolt (" + DeviceName() + ")" },
+            { "bolt_version", BOLT_VERSION }, { "uniform_weights", pnam::UniformWeights(device) } }));
     }
 
     // Keeps the weights of the widths that improved and rewrites the .pnam
@@ -560,7 +597,7 @@ public:
             std::printf("Resumed from epoch %zu (best %s %.6f at epoch %llu)\n", epoch, primary ? "Full" : "Lite", best[primary].esr,
                 (unsigned long long)best[primary].epoch);
         }
-        pnam::Control control(jobDir, DeviceName());
+        pnam::Control control(jobDir, DeviceName(), pnam::UniformWeights(device));
         control.Resume(epoch);
 
         pnam::Screen screen;
@@ -571,7 +608,7 @@ public:
         {
             screen.full.active = job.active[1];
             screen.lite.active = job.active[0];
-            Describe(screen, job, jobDir, DeviceName());
+            Describe(screen, job, jobDir, DeviceName(), pnam::UniformWeights(device) ? "on" : "off");
             screen.info.push_back("model: " + pnam::Utf8(pnamPath));
             for (const pnam::Json& record : control.History())
             {
@@ -891,7 +928,7 @@ void Watch(const pnam::fs::path& dir)
     screen.net.levelKnown = !job.isStatic;    // the WAVs are not read here: the level is in progress.json
     screen.full.active = job.active[1];
     screen.lite.active = job.active[0];
-    Describe(screen, job, dir, "?");
+    Describe(screen, job, dir, "?", "?");
 
     const pnam::fs::path progressPath = dir / "progress.json", checkpoint = dir / (job.native ? "checkpoint.bin" : "pnam-resume.bin");
     pnam::Screen::State view;
@@ -955,6 +992,8 @@ void Watch(const pnam::fs::path& dir)
         {
             const auto lock = screen.Lock();
             screen.info[0] = "GPU: " + p.value("device_name", "?") + "   (watching)";
+            if (p.contains("uniform_weights") && p["uniform_weights"].is_boolean())    // not there: a Bolt up to 0.3.0
+                screen.info[1] = UniformRow(p["uniform_weights"].get<bool>() ? "on" : "off");
             auto number = [&](const char* key) { return p.contains(key) && p[key].is_number() ? p[key].get<double>() : 0.0; };
             const std::string status = p.value("status", "");
             view.epochs = (size_t)number("epochs");
@@ -1160,12 +1199,13 @@ int Bench(const std::vector<std::string>& args)
     }
 
     gpugrad::GpuDeviceInfo info;
-    bool can16 = false;
+    bool can16 = false, uniform = false;
     std::vector<std::string> names;
     {
         const gpugrad::GpuDevice device;
         info = device.GetInfo();
         can16 = device.HasStorage16();
+        uniform = pnam::UniformWeights(device);
         names.push_back(info.Name);
         if (gpus != "1")
         {
@@ -1186,9 +1226,9 @@ int Bench(const std::vector<std::string>& args)
     pnam::Json results = pnam::Json::array();
     if (!json)
     {
-        std::printf("%s%s (%s, %.0f GB)\n%s, Vulkan %s\n\nTraining steps per second (it/s), batch %zu, windows of %zu samples:\n\n"
+        std::printf("%s%s (%s, %.0f GB)\n%s, Vulkan %s, uniform weights %s\n\nTraining steps per second (it/s), batch %zu, windows of %zu samples:\n\n"
                     "%-14s%10s%10s\n", names[0].c_str(), names.size() > 1 ? (" + " + names[1]).c_str() : "", info.Type.c_str(),
-            info.MemoryBytes / 1073741824.0, info.Driver.c_str(), info.VulkanVersion.c_str(), sizes.batch, sizes.frames, "", "32-bit", "16-bit");
+            info.MemoryBytes / 1073741824.0, info.Driver.c_str(), info.VulkanVersion.c_str(), uniform ? "on" : "off", sizes.batch, sizes.frames, "", "32-bit", "16-bit");
         std::fflush(stdout);
     }
 
@@ -1225,7 +1265,7 @@ int Bench(const std::vector<std::string>& args)
 
     if (json)
         std::printf("%s\n", pnam::Json({ { "gpus", names }, { "type", info.Type }, { "driver", info.Driver }, { "vulkan", info.VulkanVersion },
-            { "memory_bytes", info.MemoryBytes }, { "half_precision", can16 }, { "batch", sizes.batch }, { "window", sizes.frames },
+            { "memory_bytes", info.MemoryBytes }, { "half_precision", can16 }, { "uniform_weights", uniform }, { "batch", sizes.batch }, { "window", sizes.frames },
             { "results", results } }).dump(1, ' ', false, pnam::Json::error_handler_t::replace).c_str());
     else
     {

@@ -3,7 +3,7 @@
 // output is a terminal (when it goes to a file, the usual lines are printed). PNAM_SCREEN=0 turns it off, PNAM_SCREEN=1
 // forces it on. Full in blue, Lite in orange, always with the name next to it. Where the terminal can draw sixel images
 // (Windows Terminal, xterm, foot...) bars, curves, maps and rocket are images, elsewhere characters; PNAM_SIXEL=0/1
-// chooses, PNAM_VIEW=0..4 is the starting view. The drawing follows the size of the window: with enough rows there are four
+// chooses, PNAM_VIEW=0..4 is the starting view, PNAM_INFO=1 opens the info. The drawing follows the size of the window: with enough rows there are four
 // boxes at the top, in a small one the header is compact. PNAM_SIZE=120x40 takes the place of the window (for the tests).
 #pragma once
 
@@ -188,6 +188,8 @@ public:
         }
         if (const char* choice = std::getenv("PNAM_SIXEL"))
             graphics = std::string(choice) == "1";
+        if (const char* open = std::getenv("PNAM_INFO"))
+            details = std::string(open) == "1";
         if (const char* start = std::getenv("PNAM_VIEW"))
             view = std::clamp(std::atoi(start), 0, Views - 1);
         if (const char* choice = std::getenv("PNAM_ROCKET"))

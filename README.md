@@ -110,7 +110,7 @@ than they did):
 
 The pictures need a terminal with sixel images, such as a recent Windows Terminal, xterm or foot; elsewhere the screen is
 drawn with characters. When the output goes to a file, plain lines are printed instead. `PNAM_SCREEN=0` turns the screen off,
-`PNAM_SIXEL=0/1` chooses characters or images, `PNAM_VIEW=0..4` sets the starting view,
+`PNAM_SIXEL=0/1` chooses characters or images, `PNAM_VIEW=0..4` sets the starting view, `PNAM_INFO=1` opens the info (`i`: card, precision, recipe),
 `PNAM_ROCKET=1` starts with the rocket along the epochs, `PNAM_SOUND=1` with the sounds on. A new best is only heard if it is at least
 5% better than the last one heard, and at most every 20 seconds. With the sounds on, `bolt train` closes about
 5 seconds after the end, when the riff is over. On Linux the sounds need `paplay`, `pw-play` or `aplay`.
