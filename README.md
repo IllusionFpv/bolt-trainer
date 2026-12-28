@@ -169,6 +169,6 @@ there: measure it with `bolt bench` on a real card, before and after.
   parameters), `compare_export.py` (loudness and gain), `make_static_job.py` (a static job from a pair of WAVs).
 - Does a change make the ESR better? `compare_esr.py JOB OLD/bolt.exe NEW/bolt.exe --out FOLDER` trains the same job with both,
   with five seeds each, and says better, worse or not known. `--job-b` compares two recipes. It takes ten trainings: use a small
-  dataset.
+  dataset. With the same `--out`, those already done are not repeated.
 - `watch_logs.py NAME=FILE.log ...`: follows a comparison between trainers live.
 - In the test programs `PNAM_16BIT=1` turns 16-bit on.
