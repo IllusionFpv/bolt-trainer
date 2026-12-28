@@ -1,4 +1,5 @@
 @echo off
+rem SPDX-FileCopyrightText: 2026 IllusionFpv
 rem Builds Bolt with clang-cl (LLVM) and Visual Studio's Ninja. Usage: build.cmd [BUILD_FOLDER] (default: build\ next to this file)
 setlocal
 set VS=

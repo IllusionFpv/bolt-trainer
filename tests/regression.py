@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
 # SPDX-License-Identifier: GPL-3.0-only
 """Does Bolt still learn the same way? Small trainings, always the same, compared epoch by epoch with regression.json.
 

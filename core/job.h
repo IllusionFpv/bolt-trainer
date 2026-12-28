@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // The training job (Job), the WAV captures and the reader for the job of ParaNAM Trainer's native worker (spec.json +
 // fast-cpu-template.json, as written by virtualforge's scripts/train_pc/vulkan_job.py). Bolt's own job.json is in bolt_job.h.

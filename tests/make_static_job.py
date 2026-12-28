@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
 """A static job for ParaNAM Trainer's native worker (and for bolt), from a pair of WAVs, with the app's recipe for
 static models: packed A2, output at -18 dBFS, MSE + MRSTFT, Adam 0.004, learning rate x0.994 per epoch, seed 0.
 

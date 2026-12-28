@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
 # SPDX-License-Identifier: GPL-3.0-only
 """Does a change make the ESR better? The same job trained by two versions of Bolt (or two recipes by one), with several seeds.
 

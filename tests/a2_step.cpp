@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // a2_step CHANNELS BATCH FRAMES DIR: reads DIR/{weights,inputs,doutput}.f32 (float32 little endian), writes
 // DIR/{outputs,gradient}.f32. Used by compare_engine.py.

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // bolt stability: does a finished .pnam blow up on signals it was not trained on? The highest output over many positions of the
 // controls and several inputs, on the CPU. The targets of a training stay below 1: far above that, no real device can be.

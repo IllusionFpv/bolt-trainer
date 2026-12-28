@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // One training at a time in a job folder: bolt.lock, held by the system for as long as the process lives. After a crash
 // it is free again, even if the file is still there.

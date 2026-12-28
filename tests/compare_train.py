@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
 """Training steps of bolt against ParaNAM Trainer's native worker, on the same batches of a real job.
 
 Compares the gradients of the parameters at the first step and the parameters after all the steps (loss, hypernetwork,

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // bolt eval: how close a finished .pnam or .nam is to each capture. Runs on the CPU, so it also works while the card is training.
 // The CSV has the columns of the evaluation script it replaces in virtualforge (one row per capture).

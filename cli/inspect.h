@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // bolt hypernetwork: how much of its hypernetwork a finished .pnam uses (too wide, too narrow, too many layers?).
 // bolt loudness: loudness and gain of a finished .pnam, measured again. Both on the CPU.

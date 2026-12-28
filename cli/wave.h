@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // The A2's output computed on the CPU, from the weights in .nam order: to draw it on the screen and for bolt eval, without
 // touching the GPU.

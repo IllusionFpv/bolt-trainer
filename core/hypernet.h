@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // HyperA2's hypernetwork and Adam, as in ParaNAM Trainer's native worker (fast_cpu_model.py: Conditioner,
 // HyperBranch; fast_cpu_training.py: optimize), in float32 on the CPU.

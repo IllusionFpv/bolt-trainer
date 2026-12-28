@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // Progress and commands in the job folder, with the same files as the ParaNAM Trainer worker, so whoever follows one of
 // its trainings (vulkan_job.py, vforge) can follow this one too: progress.json, resume-0.json, command.json.
