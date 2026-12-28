@@ -43,8 +43,8 @@ jobs:
         run: python3 tests/check_job.py build/bolt --new
       - name: Training, pause, resume, errors
         run: python3 tests/check_job.py build/bolt --train
-      - name: Does it still learn the same way?
-        run: python3 tests/regression.py build/bolt
+      - name: Does it still learn the same way, and twice the same?
+        run: setarch -R python3 tests/regression.py build/bolt --exact    # -R: see regression.py
 
   linux-zip:
     name: Linux, the zip

@@ -2,9 +2,12 @@
 """Does Bolt still learn the same way? Small trainings, always the same, compared epoch by epoch with regression.json.
 
   python regression.py PATH/bolt.exe            needs Vulkan; a software driver is enough (Mesa's lavapipe, as in the CI)
+  python regression.py PATH/bolt.exe --exact    also trains everything twice: ESR and checkpoint must be identical, to the last bit
   python regression.py PATH/bolt.exe --write    a change to the results was wanted: writes the new reference
 
-The ESR must match within TOLERANCE: rounding differs between drivers, and grows with the epochs. Standard library only."""
+The ESR must match within TOLERANCE: rounding differs between drivers, and grows with the epochs. On one machine nothing may differ:
+if --exact fails, something depends on timing or on memory never written (a missing barrier, for example). On Linux start it with
+setarch -R: the last digits also change with the memory addresses, which are random at every start. Standard library only."""
 
 import json
 import math
@@ -76,26 +79,34 @@ CASES = {
 }
 
 
+def train(exe: str, recipe: dict) -> tuple[dict | None, bytes, str]:
+    """One training from scratch, in a folder of its own: its progress (None if it failed), the checkpoint, the output."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        job = pedal(folder)
+        job["training"].update(recipe)
+        (folder / "job.json").write_text(json.dumps(job), "utf-8")
+        write_order(folder / "order.txt", job)
+        r = run(exe, "train", folder, "--order", folder / "order.txt", timeout=600)
+        if r.returncode:
+            return None, b"", r.stdout[-1500:] + r.stderr[-1500:]
+        return json.loads((folder / "progress.json").read_text("utf-8")), (folder / "checkpoint.bin").read_bytes(), r.stdout
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     exe = str(Path(sys.argv[1]).resolve())
-    write = "--write" in sys.argv[2:]
+    write, exact = "--write" in sys.argv[2:], "--exact" in sys.argv[2:]
     reference = {} if write else json.loads(REFERENCE.read_text("utf-8"))
     found, failed = {}, 0
     for name, recipe in CASES.items():
-        with tempfile.TemporaryDirectory() as tmp:
-            folder, began = Path(tmp), time.time()
-            job = pedal(folder)
-            job["training"].update(recipe)
-            (folder / "job.json").write_text(json.dumps(job), "utf-8")
-            write_order(folder / "order.txt", job)
-            r = run(exe, "train", folder, "--order", folder / "order.txt", timeout=600)
-            if r.returncode:
-                print(f"FAIL  {name}\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
-                failed += 1
-                continue
-            progress = json.loads((folder / "progress.json").read_text("utf-8"))
+        began = time.time()
+        progress, checkpoint, output = train(exe, recipe)
+        if progress is None:
+            print(f"FAIL  {name}\n{output}")
+            failed += 1
+            continue
         found[name] = {side: [e[side] for e in progress["esr_history"]] for side in ("lite", "full")}
         print(f"{name}: {progress['global_step']} steps, {time.time() - began:.0f} s on {progress['device_name']}")
         for side, values in found[name].items():
@@ -108,6 +119,20 @@ def main() -> int:
                   + ("" if learned else "; it does not learn"))
             if not good:
                 print(f"        reference {' '.join(f'{v:.5f}' for v in wanted)}")
+        if exact:
+            again, checkpoint_again, output = train(exe, recipe)
+            if again is None:
+                print(f"  FAIL  exact: the second training failed\n{output}")
+                failed += 1
+                continue
+            same = again["esr_history"] == progress["esr_history"]
+            identical = same and checkpoint_again == checkpoint
+            failed += not identical
+            print("  ok    exact: the second training gives the same ESR and the same checkpoint" if identical else
+                  f"  FAIL  exact: the second training gives {'the same ESR but another checkpoint' if same else 'another ESR'}")
+            if not same:
+                for first, second in zip(progress["esr_history"], again["esr_history"]):
+                    print(f"        {first} then {second}")
     if write and not failed:
         REFERENCE.write_text(json.dumps(found, indent=1) + "\n", "utf-8")
         print(f"written {REFERENCE}")

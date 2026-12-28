@@ -156,13 +156,19 @@ python tests/check_job.py build/bolt.exe            # format, initial weights, e
 python tests/check_job.py build/bolt.exe --new      # bolt new
 python tests/check_job.py build/bolt.exe --train    # a training of a few seconds
 python tests/regression.py build/bolt.exe           # does it still learn the same way?
+python tests/regression.py build/bolt.exe --exact   # and is every training, done twice, identical to the last bit?
 ```
 
 The CI runs them all on every change, on a software Vulkan: `regression.py` repeats two small trainings and compares the ESR of
-every epoch with `regression.json`, within 1%. If a change to the results is wanted, `--write` updates the reference. Speed is not
-checked there: measure it with `bolt bench` on a real card, before and after.
+every epoch with `regression.json`, within 1%. If a change to the results is wanted, `--write` updates the reference. With `--exact`
+each training is done twice, and ESR and checkpoint must be identical: this holds on one machine, not between different cards or
+drivers. On Linux start it with `setarch -R`, because the last digits also change with the memory addresses. Speed is not checked
+there: measure it with `bolt bench` on a real card, before and after.
 
 - Against ParaNAM Trainer (with its Python): `compare_engine.py` with `a2_step` (kernels), `compare_train.py` (gradients and
   parameters), `compare_export.py` (loudness and gain), `make_static_job.py` (a static job from a pair of WAVs).
+- Does a change make the ESR better? `compare_esr.py JOB OLD/bolt.exe NEW/bolt.exe --out FOLDER` trains the same job with both,
+  with five seeds each, and says better, worse or not known. `--job-b` compares two recipes. It takes ten trainings: use a small
+  dataset.
 - `watch_logs.py NAME=FILE.log ...`: follows a comparison between trainers live.
 - In the test programs `PNAM_16BIT=1` turns 16-bit on.
