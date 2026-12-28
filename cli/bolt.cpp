@@ -19,6 +19,7 @@
 // bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]
 //       loudness and gain measured again; --out: writes copies of the models with the new numbers
 // bolt bench [--gpus 1|2] [--seconds N] [--json]    how fast this card trains: needs no job
+// bolt help recipe    the names and the values of --set
 // bolt --version
 // Exit code: 0 finished, paused or stopped; 1 error; 2 wrong command; 3 invalid job.
 //
@@ -1083,8 +1084,45 @@ int Usage()
                          "       bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]\n"
                          "       bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]\n"
                          "       bolt bench [--gpus 1|2] [--seconds N] [--json]\n"
+                         "       bolt help recipe\n"
                          "       bolt --version\n");
     return 2;
+}
+
+// bolt help recipe: what --set accepts. The limits are those of BoltJobReader::ReadTraining(), the defaults those of JobMaker::Write()
+int RecipeHelp()
+{
+    std::printf("%s", R"(The recipe, for bolt new and bolt train INPUT.wav CAPTURE.wav: --set NAME=VALUE, as many times as needed.
+The same names are in "training" in job.json. To change a job that is already there, edit that file.
+
+NAME                      VALUES                       DEFAULT
+seed                      0 to 4294967295              938
+batch                     1 to 1024                    16
+window                    64 to 1048576 samples (1)    8192
+network_rate.start        0 to 1                       0.004
+network_rate.factor       0 to 1                       0.994
+network_rate.every        steps, above 0               static: an epoch; parametric: from the data (2)
+weight_decay              0 to 1                       static: 3.17e-07; parametric: 4e-05
+clip                      above 0, or null = off       static: null; parametric: 1
+loss.spectral_weight      0 or more, 0 = no MRSTFT     0.0005
+
+Only for parametric models:
+hypernetwork_rate.start   0 to 1                       0.001
+hypernetwork_rate.factor  0 to 1                       0.994
+hypernetwork_rate.every   steps, above 0               from the data (2)
+loss.waveform             mse, dual_file_esr           dual_file_esr
+loss.level_exponent       0 to 10, 0 = off             0
+loss.pre_emphasis         0 to 1 (3)                   0
+loss.raw_weight           0 or more (3)                1
+loss.floor_db             0 to 300 (3)                 80
+loss.scale                above 0 (3)                  1
+
+(1) more than 1024 with the MRSTFT    (2) follows batch and window    (3) only with dual_file_esr
+Every "every" steps the learning rate is multiplied by "factor". Epochs and precision have their own options: --epochs N, --16bit.
+
+Example: bolt train input.wav my-amp.wav --16bit --epochs 200 --set seed=1 --set loss.spectral_weight=0.001
+)");
+    return 0;
 }
 
 // A made-up job with Bolt's usual sizes: three knobs, a hypernetwork of 16 with rank 4, batch 16, windows of 8192 samples and
@@ -1313,7 +1351,7 @@ bool ReadNewOptions(const std::vector<std::string>& args, size_t first, pnam::Ne
             if (equals == std::string::npos || equals + 1 == value.size() || name.empty() || name.front() == '.' || name.back() == '.'
                 || name.find("..") != std::string::npos)
             {
-                std::fprintf(stderr, "--set: \"%s\" should be name=value, for example loss.spectral_weight=0.001\n", value.c_str());
+                std::fprintf(stderr, "--set: \"%s\" should be name=value, for example loss.spectral_weight=0.001 (bolt help recipe lists them)\n", value.c_str());
                 return false;
             }
             if (name == "epochs" || name == "half_precision")    // one way only to say it
@@ -1582,6 +1620,8 @@ int main(int argc, char** argv)
         std::printf("Bolt %s, job version %d\n", BOLT_VERSION, pnam::JobVersion);
         return 0;
     }
+    if (args[0] == "help" || args[0] == "--help")
+        return args.size() == 2 && args[1] == "recipe" ? RecipeHelp() : (Usage(), args.size() == 1 ? 0 : 2);
 
     if (args[0] == "eval")
         return Eval({ args.begin() + 1, args.end() });

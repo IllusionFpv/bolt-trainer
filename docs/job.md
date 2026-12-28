@@ -41,7 +41,8 @@ nothing is written if it cannot be trained. An existing `job.json` is only repla
 
 The recipe is ParaNAM Trainer's Default (hypernetwork 16, rank 4), Lite and Full, 32-bit, 100 epochs; `--full-only`, `--16bit`,
 `--epochs N` and `--name NAME` change it. For a single capture it is ParaNAM Trainer's static recipe. For the rest of the recipe
-there is `--set NAME=VALUE`, as many times as needed, with the names of `training` below:
+there is `--set NAME=VALUE`, as many times as needed, with the names of `training` below (`bolt help recipe` lists them, with their
+values and defaults):
 
 ```
 bolt train input.wav my-amp.wav --epochs 200 --set seed=1 --set loss.spectral_weight=0.001
@@ -222,6 +223,7 @@ longer be compared.
 | `bolt stability MODEL.pnam [--input WAV] [--json FILE] [--threads N]` | does the model blow up on signals it was not trained on? On the processor. `--input`: also tries two seconds of the training input, 6 dB louder |
 | `bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]` | how much of its hypernetwork the Full uses. `DATA` as for `bolt eval`: only the training positions are read, no WAV |
 | `bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]` | loudness and gain measured again, as at the end of a training. `--out`: writes copies with the new numbers; the originals are never touched |
+| `bolt help recipe` | what `--set` accepts: names, values and defaults of the recipe |
 | `bolt --version` | version of Bolt and of the job format |
 
 The CSV of `bolt eval` has one row per capture: `split`, `i`, `file`, the controls, `mute`, level of the model and of the capture

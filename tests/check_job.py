@@ -762,6 +762,28 @@ def making(exe) -> Tests:
                             ("half_precision=true", "--16bit")):
             r = run(exe, "new", one, "--force", "--set", value)
             test(f"set: wrong command, {value}", r.returncode == 2 and word in r.stderr, r.stderr)
+        # bolt help recipe: the names, defaults and limits it prints are those of the program
+        r = run(exe, "help", "recipe")
+        rows = re.findall(r"^([a-z_]+(?:\.[a-z_]+)?) {2,}(\S.*?) {2,}(\S.*)$", r.stdout, re.M)
+        flat = lambda values, name="": {k: v for key, value in values.items() for k, v in
+                                       (flat(value, f"{name}{key}.") if isinstance(value, dict) else {name + key: value}).items()}
+        recipe, static = flat(usual["training"]), flat(new(one, "--force")[1]["training"])
+        test("help recipe: every value of a job", r.returncode == 0 and set(recipe) - {"epochs", "half_precision"} == {n for n, _, _ in rows} - {"loss.level_exponent"},
+             set(recipe) ^ {n for n, _, _ in rows})
+        for name, values, default in rows:
+            if name.endswith(".every"):
+                continue
+            said = dict(re.findall(r"(static|parametric): ([^;]+)", default)) or {"static": default, "parametric": default}
+            read = lambda text: json.loads(text) if re.match(r"[-\d]|null", text) else text
+            test(f"help recipe: default of {name}", read(said["parametric"]) == recipe.get(name, 0) and (name not in static or r.stdout.index("\n" + name) > r.stdout.index("Only for parametric") or read(said["static"]) == static[name]),
+                 (default, recipe.get(name), static.get(name)))
+            limits = re.match(r"([\d.]+) to ([\d.]+)", values)
+            if limits:
+                accepted = [new(plain, "--force", "--set", f"{name}={v}", *(("--set", "loss.spectral_weight=0") if name == "window" else ()))[0] for v in limits.groups()]
+                refused = [new(plain, "--force", "--set", f"{name}={v}")[0] for v in (float(limits[1]) - 1, float(limits[2]) + 1)]
+                said_so = lambda r: name.split(".")[-1] + ": must be" in r.stderr
+                test(f"help recipe: limits of {name}", not any(map(said_so, accepted)) and all(map(said_so, refused)), [q.stderr for q in accepted + refused])
+        test("help", run(exe, "help").returncode == 0 and run(exe, "help", "what").returncode == 2)
         r = run(exe, "train", one, "--set", "seed=1")
         test("set: not on a job that is there", r.returncode == 2 and "job.json" in r.stderr, r.stderr)
 
