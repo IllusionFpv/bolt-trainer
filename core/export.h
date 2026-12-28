@@ -154,12 +154,13 @@ struct Best
     Level level;
 };
 
-inline std::string BuildNam(const Job& job, const Best (&best)[2], const std::string& backend);
+inline std::string BuildNam(const Job& job, const Best (&best)[2], const Json& maker);
 
-inline std::string BuildPnam(const Job& job, const Best (&best)[2], const std::string& backend)
+// maker: who trained it (backend, version...), added to metadata.training
+inline std::string BuildPnam(const Job& job, const Best (&best)[2], const Json& maker)
 {
     if (job.isStatic)
-        return BuildNam(job, best, backend);
+        return BuildNam(job, best, maker);
     Json payload = job.payload;
     const bool packed = job.active[0] && job.active[1];
     const size_t main = job.active[1] ? 1 : 0;
@@ -195,12 +196,13 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const std::s
             level(payload["config"]["submodels"][side]["metadata"], best[side].level);
     level(metadata, best[main].level);
 
-    metadata["training"] = { { "backend", backend }, { "optimizer", "Adam" }, { "waveform_loss", job.waveform },
+    metadata["training"] = { { "optimizer", "Adam" }, { "waveform_loss", job.waveform },
         { "mrstft_weight", job.mrstftWeight },
         { "validation_esr_full", best[1].esr }, { "validation_esr_lite", best[0].esr },
         { "epoch", best[1].epoch }, { "epoch_full", best[1].epoch }, { "epoch_lite", best[0].epoch },
         { "checkpoint_method", "validation" },
         { "deterministic_training", false } };
+    metadata["training"].update(maker);
     if (job.native)
         metadata["training"]["recipe"] = job.advanced;    // the "training" section of Bolt's job
     else
@@ -225,7 +227,7 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const std::s
 }
 
 // The static .nam: each width with its own weights; the head scale brings the output back to the level of the capture
-inline std::string BuildNam(const Job& job, const Best (&best)[2], const std::string& backend)
+inline std::string BuildNam(const Job& job, const Best (&best)[2], const Json& maker)
 {
     Json payload = job.payload;
     Json& metadata = payload["metadata"];
@@ -264,9 +266,10 @@ inline std::string BuildNam(const Job& job, const Best (&best)[2], const std::st
     metadata["date"] = date;
     level(metadata, best[main].level);
     const std::string name = main ? "full" : "lite";
-    Json& training = metadata["training"] = { { "backend", backend }, { "optimizer", "Adam" }, { "waveform_loss", "mse" },
+    Json& training = metadata["training"] = { { "optimizer", "Adam" }, { "waveform_loss", "mse" },
         { "mrstft_weight", job.mrstftWeight }, { "validation_reference", name },
         { "validation_esr", best[main].esr }, { "epoch", best[main].epoch }, { "checkpoint_method", "validation" } };
+    training.update(maker);
     for (size_t side = 0; side < 2; side++)
         if (job.active[side])
         {

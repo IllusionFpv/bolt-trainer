@@ -7,9 +7,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include "GpuGraph.h"
@@ -20,6 +22,16 @@
 namespace pnam
 {
 constexpr size_t ReceptiveField = 6346;
+
+// Should the convolutions read their weights from uniform buffers? Same results but for rounding, only the speed changes: with
+// NVIDIA's driver it is faster (RTX 3070 Laptop, Full + Lite: +16% at 16 bits, +7% at 32), on an RX 7600 it is not.
+// BOLT_UNIFORM_WEIGHTS=0 or 1 decides for any card, to compare
+inline bool UniformWeights(const gpugrad::GpuDevice& device)
+{
+    if (const char* wanted = std::getenv("BOLT_UNIFORM_WEIGHTS"); wanted && *wanted)
+        return std::string_view(wanted) != "0";
+    return device.GetInfo().Driver.starts_with("NVIDIA");
+}
 
 // Where the time of Step() goes, in summed microseconds
 struct StepTimes
@@ -58,6 +70,7 @@ public:
     {
         model.SetHeadScale(headScale);
         context.SetHalfMemory(half);    // 16-bit activations and layer gradients
+        context.SetUniformWeights(UniformWeights(device));
         model.SetTrainingContext(&context);
         endBlock = context.GetGradientBlocks().size();
 

@@ -186,6 +186,8 @@ comparisons, `"initial_weights": "weights.f32"` (optional) takes them from a fil
   in a row the training stops with `failed`.
 - `elapsed`: seconds of training, over all the runs that resumed from one another; pauses do not count.
 - `global_step` is here, and there is no `resume-0.json`.
+- `uniform_weights`: how the card reads the weights. On with NVIDIA's driver, off elsewhere; `BOLT_UNIFORM_WEIGHTS=0` or `1` decides
+  for any card. It only changes the speed, so it is not in the job. The model has it too, in `metadata.training`, with `bolt_version`.
 - `normalization` (static models only): how much the capture was scaled for the training. The `.nam` already has its level back.
 
 **Pause and stop** are immediate: the half-done epoch is dropped. To stop at the end of an epoch, wait for `completed_epoch`

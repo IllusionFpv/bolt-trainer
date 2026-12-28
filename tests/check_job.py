@@ -90,12 +90,12 @@ def run(exe, *args, timeout=None):
                          + (progress.read_text("utf-8")[-1000:] if progress.is_file() else "no progress.json"))
 
 
-def watch(exe, folder, view=0, until=b"it/s", size="", images="0") -> str:
+def watch(exe, folder, view=0, until=b"it/s", size="", images="0", info="0") -> str:
     """The start of what bolt watch draws (it runs until it is closed). The keys are shown only if the input is a terminal: on
     Windows NUL is enough, elsewhere it takes a pseudo-terminal."""
     ends = () if os.name == "nt" else os.openpty()
     p = subprocess.Popen([exe, "watch", str(folder)], stdin=ends[1] if ends else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         env={**os.environ, "PNAM_SCREEN": "1", "PNAM_SIXEL": images, "PNAM_VIEW": str(view), "PNAM_SIZE": size})
+                         env={**os.environ, "PNAM_SCREEN": "1", "PNAM_SIXEL": images, "PNAM_VIEW": str(view), "PNAM_SIZE": size, "PNAM_INFO": info})
     late = []
     timer = threading.Timer(20, lambda: (late.append(True), p.kill()))
     timer.start()
@@ -957,6 +957,13 @@ def training(exe, short=False) -> Tests:
         payload = json.loads(model.read_text("utf-8"))
         test("metadata", payload["metadata"]["name"] == "Test" and "loudness" in payload["metadata"]
              and payload["metadata"]["training"]["recipe"]["batch"] == 4)
+        made = payload["metadata"]["training"]
+        test("uniform weights and version, in the model and in progress.json", type(p.get("uniform_weights")) is bool
+             and made.get("uniform_weights") == p["uniform_weights"] and made.get("bolt_version") in run(exe, "--version").stdout, made)
+        uniform = "on" if p.get("uniform_weights") else "off"
+        shown = watch(exe, folder, until=b"spectral convergence", size="120x50", info="1")
+        test("info: the recipe", all(w in shown for w in (f"uniform weights: {uniform}", "batch: 4", "learning rate: ", "hypernetwork: ", "rank: ",
+             "weight decay: ", "loss: ")), shown[-1500:])
         if short:
             return test
         best = p["best_esr"]
@@ -1036,6 +1043,10 @@ def training(exe, short=False) -> Tests:
         payload = json.loads(model.read_text("utf-8")) if r.returncode == 0 else {}
         test("static: training", p.get("completed_epoch") == 2 and payload.get("architecture") == "SlimmableContainer"
              and payload["metadata"]["training"]["recipe"]["batch"] == 4 and all("loudness" in s["model"]["metadata"] for s in payload["config"]["submodels"]), r.stderr)
+        test("static: who made it", payload["metadata"]["training"].get("uniform_weights") == p["uniform_weights"]
+             and "bolt_version" in payload["metadata"]["training"], payload["metadata"]["training"])
+        shown = watch(exe, folder, until=b"spectral convergence", size="120x50", info="1")
+        test("static: info", "loss: mse" in shown and "learning rate: " in shown and "hypernetwork" not in shown, shown[-1500:])
         csv_file = folder / "e.csv"
         run(exe, "eval", model, folder, "--csv", csv_file)
         esr = float(next(csv.DictReader(io.StringIO(csv_file.read_text("utf-8"))))["esr"])
