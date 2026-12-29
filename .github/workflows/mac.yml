@@ -48,7 +48,8 @@ jobs:
           for f in "$VULKAN_SDK"/share/vulkan/icd.d/*.json; do echo "$f"; cat "$f"; done
           for f in "$VULKAN_SDK"/lib/{libvulkan.1,libMoltenVK,libvulkan_kosmickrisp}.dylib; do
             echo "$f"; lipo -archs "$f"; otool -l "$f" | grep -A4 LC_BUILD_VERSION; otool -L "$f"; done || true
-          find "$HOME/VulkanSDK" -iname '*licen*' -o -iname '*notice*' -o -iname '*copying*' | head -60
+          wc "$HOME/VulkanSDK/Licenses/LICENSE.txt"
+          grep -n -i -A3 'molten\|kosmic\|mesa\|loader' "$HOME/VulkanSDK/Licenses/LICENSE.txt" | head -80 || true
       - name: Build
         run: |
           which ninja || brew install -q ninja

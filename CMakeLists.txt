@@ -75,6 +75,13 @@ if (APPLE)
     if (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
         target_compile_options(pnam_core INTERFACE -mcpu=apple-m1)    # every Mac with an Apple processor
     endif()
+    # Until Xcode 16 the library of C++ has std::jthread (cpugrad's WorkerPool.h) only with this option. It is all in the headers:
+    # nothing more to link
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles("#include <thread>\nint main() { std::jthread thread([] {}); }" BOLT_HAS_JTHREAD)
+    if (NOT BOLT_HAS_JTHREAD)
+        target_compile_options(pnam_core INTERFACE -fexperimental-library)
+    endif()
 elseif (BOLT_PORTABLE AND NOT MSVC)
     target_compile_options(pnam_core INTERFACE -march=x86-64-v3)
     target_link_options(pnam_core INTERFACE -static-libstdc++ -static-libgcc -s)
