@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
 """Follows live the logs of a comparison between trainers (bolt, ParaNAM Trainer's worker, nam-cpu-trainer).
 
   python watch_logs.py NAME=FILE.log [NAME=FILE.log ...] [--epochs N] [--once]
@@ -14,6 +15,8 @@ from pathlib import Path
 
 OURS = re.compile(r"^Epoch (\d+)/(\d+): \d+ steps, ([0-9.]+) it/s.*?ESR Full=([0-9.]+|-) Lite=([0-9.]+|-)")
 PARANAM = re.compile(r"Epoch (\d+)/(\d+) \|.*?([0-9.]+) it/s \| Validation ESR \| Full=([0-9.e-]+) \| Lite=([0-9.e-]+)")
+# The speed in PARANAM's line is the average since training started; this line, before it, has the epoch's own speed
+PARANAM_SPEED = re.compile(r"Training throughput epoch (\d+): ([0-9.]+) it/s")
 # bolt's profile when the GPU does nothing for Lite
 IDLE_LITE = re.compile(r"Lite: write 0, record 0, submit and wait 0 \(GPU 0\)")
 MIKE = re.compile(r"^Epoch +(\d+): ([0-9.]+)s .*ESR: ([0-9.]+)")
@@ -25,12 +28,18 @@ def read(path: Path, epochs):
         text = path.read_text("utf-8", errors="replace").replace("\r", "\n")
     except OSError:
         return []
-    rows, channels = [], ""
+    rows, channels, speeds = [], "", {}
     for line in text.split("\n"):
-        if m := OURS.match(line) or PARANAM.search(line):
+        if m := PARANAM_SPEED.search(line):
+            speeds[int(m[1])] = float(m[2])
+        elif m := OURS.match(line) or PARANAM.search(line):
             full, lite = (None if x == "-" else float(x) for x in (m[4], m[5]))
             kind = "Lite only" if full is None else "Full only" if lite is None else "Full+Lite"
-            rows.append((kind, int(m[1]), int(m[2]), f"{float(m[3]):.0f} it/s", full, lite))
+            epoch = int(m[1])
+            # Logs of old ParaNAM versions only have the average since the start
+            average = m.re is PARANAM and epoch not in speeds
+            speed = f"{speeds.get(epoch, float(m[3])):.0f} it/s" + (" (avg)" if average else "")
+            rows.append((kind, epoch, int(m[2]), speed, full, lite))
         elif line.startswith("=== "):
             channels = line.split()[1]
         elif m := MIKE.match(line):
@@ -48,8 +57,8 @@ def esr(values) -> str:
 
 
 def table(logs, epochs) -> str:
-    out = [f"{'trainer':<10}{'network':<11}{'epoch':<10}{'speed':<14}{'ESR Full (best)':<22}{'ESR Lite (best)'}",
-           "-" * 89]
+    out = [f"{'trainer':<10}{'network':<11}{'epoch':<10}{'speed':<16}{'ESR Full (best)':<22}{'ESR Lite (best)'}",
+           "-" * 91]
     for name, path in logs:
         rows = read(path, epochs)
         if not rows:
@@ -58,7 +67,7 @@ def table(logs, epochs) -> str:
         for kind in dict.fromkeys(r[0] for r in rows):  # nam-cpu-trainer: first Lite, then Full
             own = [r for r in rows if r[0] == kind]
             _, epoch, total, speed, _, _ = own[-1]
-            out.append(f"{name:<10}{kind:<11}{f'{epoch}/{total or chr(63)}':<10}{speed:<14}"
+            out.append(f"{name:<10}{kind:<11}{f'{epoch}/{total or chr(63)}':<10}{speed:<16}"
                        f"{esr([r[4] for r in own]):<22}{esr([r[5] for r in own])}")
     return "\n".join(out)
 
