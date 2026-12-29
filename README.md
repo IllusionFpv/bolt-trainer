@@ -169,7 +169,7 @@ The bench trains with mse; with dual_file_esr, the loss of a new parametric job,
 A real parametric job with 21 captures and two knobs, Full + Lite, 16-bit: 200 epochs in 5 minutes on the RX 7600, at 189 steps per second.
 
 **ParaNAM Trainer jobs** (`spec.json` + `fast-cpu-template.json`) can be read too, also for the static A2. They write
-`member-0/model_parametric.pnam` (or `model.nam`), `pnam-resume.bin` and `resume-0.json` in the job folder. Use a copy of the
+`member-0/model_parametric.pnam` (or `model.nam`), `pnam-resume.bin` ([format](docs/checkpoint.md)) and `resume-0.json` in the job folder. Use a copy of the
 job.
 
 ## Tests

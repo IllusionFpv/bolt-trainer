@@ -1115,6 +1115,51 @@ def paranam_job(exe, folder: Path, **options) -> tuple:
     return spec, folder / "spec.json"
 
 
+def outside(folder: Path) -> tuple:
+    """pnam-resume.bin read and written again from docs/checkpoint.md alone: [whole, without the choice of the best model]."""
+    template = json.loads((folder / "fast-cpu-template.json").read_text("utf-8"))
+    raw, at = (folder / "pnam-resume.bin").read_bytes(), 0
+
+    def number(kind):
+        nonlocal at
+        at += 8
+        return struct.unpack_from("<" + kind, raw, at - 8)[0]
+
+    def floats(length):
+        nonlocal at
+        count = number("Q")
+        assert count in (length, 0), f"{count} numbers instead of {length}"
+        at += 4 * count
+        return struct.unpack_from(f"<{count}f", raw, at - 4 * count)
+
+    head = [number("Q") for _ in range(6)]
+    assert head[0] == 0x32304D414E50 and head[1:3] == [0, 0], head
+    sides, lengths = [], []
+    for sub, shapes in zip(template["model"]["config"]["submodels"], template["shapes"]):
+        lengths.append([sub["base_weight_count"] - 1, *(math.prod(shape) for shape in shapes)])
+        params = [floats(n) for n in lengths[-1]]
+        sides.append((params, number("d"), number("Q"), number("d"), number("d"), floats(sub["weight_count"])))
+    moments = [floats(n) for side in lengths for n in side for _ in "mv"]
+    end, choice = at, [number("Q"), number("Q"), number("d")]
+    assert choice[0] == 0x524553454E4152, choice
+    for sub in template["model"]["config"]["submodels"]:
+        choice.append([number("d"), number("d"), [(number("d"), number("d"), number("Q"), number("d"), number("d"), floats(sub["weight_count"]))
+                                                 for _ in range(number("Q"))]])
+    assert at == len(raw), (at, len(raw))
+
+    many = lambda values: struct.pack(f"<Q{len(values)}f", len(values), *values)
+    out = struct.pack("<6Q", *head)
+    for params, esr, epoch, loudness, gain, best in sides:
+        out += b"".join(map(many, params)) + struct.pack("<dQdd", esr, epoch, loudness, gain) + many(best)
+    out += b"".join(map(many, moments))
+    rest = struct.pack("<QQd", *choice[:3])
+    for train, lowest, candidates in choice[3:]:
+        rest += struct.pack("<ddQ", train, lowest, len(candidates))
+        rest += b"".join(struct.pack("<ddQdd", *row[:5]) + many(row[5]) for row in candidates)
+    assert len(out) == end
+    return out + rest, out
+
+
 def choosing(exe, test) -> None:
     """checkpoint_method, checkpoint_alpha and train_esr_every of ParaNAM Trainer: the epoch chosen is the one its rules give."""
     def train(folder, spec, epochs=12):
@@ -1147,6 +1192,12 @@ def choosing(exe, test) -> None:
             for name in ("pnam-resume.bin", "progress.json"):
                 (folder / name).unlink()
             train(folder, spec, 7)
+            written, short = outside(folder)    # as another program would: the training goes on from this file
+            (folder / "pnam-resume.bin").write_bytes(short)
+            r, _, _ = train(folder, spec, 7)
+            test(f"checkpoint written by another program, {method} {alpha}: the choice can be left out only with validation",
+                 "Resumed from epoch 7" in r.stdout if method == "validation" else r.returncode == 3 and "checkpoint_method" in r.stderr, r.stdout[-300:] + r.stderr)
+            (folder / "pnam-resume.bin").write_bytes(written)
             r, _, parts = train(folder, spec)
             test(f"best model, {method} {alpha}: the same in two runs", "Resumed from epoch 7" in r.stdout and parts["weights"] == whole["weights"]
                  and (folder / "pnam-resume.bin").read_bytes() == checkpoint, r.stdout[-300:] + r.stderr)
