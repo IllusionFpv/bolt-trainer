@@ -17,6 +17,21 @@ struct LossBatch
     std::span<const float* const> targets;    // the first sample of the target of each window
     size_t frames = 0;                        // samples of each one
     bool mute = false;                        // a synthetic silent capture
+    double scale = 1;                         // of this capture in Bolt's MSE: for its level, its noise, the weight of a silent one
+    double muteWeight = 1;                    // that weight alone, as the job gives it
+    double medianPower = 0;                   // median of the mean squares of the real captures of the training (0: all silent)
+};
+
+// Where a kernel finds what it needs. Offsets count floats from the start of the arena, except the target
+struct LossPlaces
+{
+    uint32_t table;                              // the numbers of Prepare()
+    const gpugrad::GpuSpan<1>& output;           // of the network
+    const gpugrad::GpuSpan<1>& outputGradient;   // where the gradient goes
+    size_t frames, windows;
+    // The target is not in the arena but in data[] of common.glsl: sample t of window w is
+    // data[arenaWords[targetOffsets + w] + targetShift + t]
+    uint32_t targetOffsets, targetShift;
 };
 
 class LossModule
@@ -32,9 +47,8 @@ public:
     // two GPUs then take half of it each
     virtual void Prepare(const LossBatch& batch, std::span<float> table) const = 0;
 
-    // Records the commands that ADD the gradient of the term to outputGradient, for `windows` windows. table: where the numbers
-    // of Prepare() are in the arena. Called once per capture; it must not keep anything of the context
-    virtual void Record(gpugrad::GpuTrainingContext& context, uint32_t table, const gpugrad::GpuSpan<1>& output,
-        const gpugrad::GpuSpan<1>& outputGradient, size_t frames, size_t windows) const = 0;
+    // Records the commands that ADD the gradient of the term to outputGradient. Called once per capture; it must not keep anything
+    // of the context
+    virtual void Record(gpugrad::GpuTrainingContext& context, const LossPlaces& at) const = 0;
 };
 }

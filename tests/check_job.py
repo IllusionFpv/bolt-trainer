@@ -543,12 +543,6 @@ REFUSED = [
     ("template.config.submodels", [{"model": {"config": {"layers": [{"activation": [{"type": "Fasttanh"}]}]}}}], "a2_activation"),
     ("preferences.advanced_training.trainable_ir_taps", 512, "trainable_ir_taps"),
     ("model.net.config.trainable_ir_taps", 512, "trainable_ir_taps"),
-    ("preferences.advanced_training.deterministic_training", True, "deterministic_training"),
-    ("learning.trainer.deterministic", True, "deterministic_training"),
-    ("preferences.advanced_training.mrstft_floor_dbfs", -80.0, "mrstft_floor_dbfs"),
-    ("model.loss.mrstft_floor_dbfs", -80.0, "mrstft_floor_dbfs"),
-    ("preferences.advanced_training.mrstft_spectral_convergence", False, "mrstft_spectral_convergence"),
-    ("model.loss.mrstft_spectral_convergence", False, "mrstft_spectral_convergence"),
     ("learning.synthetic_mute_loss_weight", 101, "synthetic_mute_loss_weight"),
     ("preferences.advanced_training.optimizer", "SGD", "only Adam"),
     ("model.optimizer", {"class": "RMSprop"}, "only Adam"),
@@ -595,8 +589,6 @@ def refusing(exe, test, folder: Path) -> None:
     test("ParaNAM job: dual_file_esr_level is the module rms_level", code == 3 and "rms_level.weight" in text, text)
     code, text = said([REFUSED[0][:2], next(r[:2] for r in REFUSED if r[0].endswith("trainable_ir_taps"))])
     test("ParaNAM job: all of them in one go", "a2_activation" in text and "trainable_ir_taps" in text, text)
-    code, text = said([("model.loss.mrstft_weight", 0), next(r[:2] for r in REFUSED if r[0] == "model.loss.mrstft_floor_dbfs")])
-    test("ParaNAM job: the floor does not matter without the MRSTFT", "mrstft_floor_dbfs" not in text, text)
 
 
 def reading(exe, templates) -> Tests:
@@ -827,9 +819,11 @@ def making(exe) -> Tests:
         r = run(exe, "help", "modules")
         rows = re.findall(r"^  (modules\.\S+) +([-\d.e]+) to ([-\d.e]+)(?: \S+)? +default (\S+)", r.stdout, re.M)
         test("help modules: there are some", r.returncode == 0 and "modules.rms_level.weight" in [row[0] for row in rows], r.stdout + r.stderr)
+        instead = re.findall(r"^(\w+): .*\(in place of the waveform loss\)", r.stdout, re.M)    # these need a job with the MSE
         for name, low, high, default in rows:
-            good = [new(plain, "--force", "--set", f"{name}={v}")[0] for v in (low, high, default)]
-            bad = [new(plain, "--force", "--set", f"{name}={v}")[0] for v in (float(low) - 1, float(high) + 1)]
+            mse = ("--set", "loss.waveform=mse") if name.split(".")[1] in instead else ()
+            good = [new(plain, "--force", *mse, "--set", f"{name}={v}")[0] for v in (low, high, default)]
+            bad = [new(plain, "--force", *mse, "--set", f"{name}={v}")[0] for v in (float(low) - 1, float(high) + 1)]
             test(f"help modules: limits of {name}", all(q.returncode == 0 for q in good) and all(q.returncode == 3 and f"{name}: must be" in q.stderr for q in bad),
                  [q.stderr for q in good + bad])
         test("help", run(exe, "help").returncode == 0 and run(exe, "help", "what").returncode == 2)

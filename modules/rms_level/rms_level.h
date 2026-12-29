@@ -43,14 +43,13 @@ public:
             table[2 * w + 1] *= factor;
     }
 
-    void Record(gpugrad::GpuTrainingContext& context, uint32_t table, const gpugrad::GpuSpan<1>& output,
-        const gpugrad::GpuSpan<1>& outputGradient, size_t frames, size_t windows) const override
+    void Record(gpugrad::GpuTrainingContext& context, const LossPlaces& at) const override
     {
         const struct
         {
             uint32_t output, outputStride, gradient, gradientStride, table, frames;
-        } push = { output.GetOffset(), output.GetWindowStride(), outputGradient.GetOffset(), outputGradient.GetWindowStride(), table, (uint32_t)frames };
-        context.Dispatch("rms_level", {}, push, 1, (uint32_t)windows);
+        } push = { at.output.GetOffset(), at.output.GetWindowStride(), at.outputGradient.GetOffset(), at.outputGradient.GetWindowStride(), at.table, (uint32_t)at.frames };
+        context.Dispatch("rms_level", {}, push, 1, (uint32_t)at.windows);
     }
 
 private:

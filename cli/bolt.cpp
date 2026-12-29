@@ -168,7 +168,7 @@ std::vector<std::string> Recipe(const pnam::Job& job)
         rows.push_back("hypernetwork rate: " + rate(job.hyperRate, job.hyperGamma, every(job.hyperStepSize, job.hyperByEpoch)));
     }
     rows.push_back(std::format("{}weight decay: {:g}   clip: {}", job.adamW ? "AdamW   " : "", job.decay, job.clip > 0 ? std::format("{:g}", job.clip) : "off"));
-    std::string loss = "loss: " + job.waveform;
+    std::string loss = "loss: " + pnam::WaveformName(job);
     if (job.waveform == "dual_file_esr")
         loss += std::format(" (pre-emphasis {:g}, raw {:g}, floor {:g} dB, scale {:g})", job.preEmphasis, job.rawWeight, job.floorDb, job.lossScale);
     else if (job.levelExponent != 0)
@@ -190,7 +190,8 @@ std::vector<std::string> Recipe(const pnam::Job& job)
         }
         rows.push_back(row);
     }
-    rows.push_back("MRSTFT: " + (job.mrstftWeight > 0 ? std::format("{:g}, {} spectral convergence", job.mrstftWeight, job.spectralConvergence ? "with" : "without") : "off"));
+    rows.push_back("MRSTFT: " + (job.mrstftWeight > 0 ? std::format("{:g}, {} spectral convergence", job.mrstftWeight, job.spectralConvergence ? "with" : "without")
+        + (job.spectralFloor > -300 ? std::format(", floor {:g} dBFS", job.spectralFloor) : "") : "off"));
     return rows;
 }
 
@@ -714,7 +715,8 @@ int ModulesHelp()
                 "or with --set modules.NAME.OPTION=VALUE; the options left out take their default.\n");
     for (const pnam::ListedModule& listed : pnam::AllModules())
     {
-        std::printf("\n%s: %s, %s%s\n", listed.name, listed.module->title, listed.module->about, listed.module->forStatic ? "" : " (only for parametric models)");
+        std::printf("\n%s: %s, %s%s%s\n", listed.name, listed.module->title, listed.module->about,
+            listed.module->replacesWaveform ? " (in place of the waveform loss)" : "", listed.module->forStatic ? "" : " (only for parametric models)");
         for (const pnam::modules::Option& option : listed.module->options)
             std::printf("  %-34s  %-22s  default %-8s  %s\n", std::format("modules.{}.{}", listed.name, option.name).c_str(),
                 std::format("{:g} to {:g}{}{}", option.low, option.high, *option.unit ? " " : "", option.unit).c_str(),

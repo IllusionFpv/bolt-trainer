@@ -36,10 +36,12 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends glslc libvulkan-dev mesa-vulkan-drivers ninja-build
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBOLT_MODULES_DIR="$PWD/tests/modules"
           cmake --build build --target bolt capture_weights adam_step --parallel
       - name: How much each capture weighs, and Adam
         run: build/capture_weights && build/adam_step
+      - name: A module in place of the waveform loss
+        run: setarch -R python3 tests/hook.py build/bolt
       - name: Job format and checks
         run: python3 tests/check_job.py build/bolt
       - name: bolt new

@@ -70,6 +70,8 @@ public:
         job(job), stimulus(stimulusPath.empty() ? Vector() : ReadWav(stimulusPath, job.sampleRate)), losses(LossModules(job))
     {
         const bool quiet = stimulusPath.empty();
+        if (!losses.empty())
+            medianPower = MedianPower(job.train);
         std::map<std::pair<std::string, size_t>, std::vector<uint32_t>> seen;
         data.Add(job.train, seen);
         data.Add(job.validation, seen);
@@ -93,8 +95,8 @@ public:
         if (job.active[0] && job.active[1] && !second && GpuPair<3, 8>::Fits(device, job.batch, job.frames))
         {
             both = std::make_unique<GpuPair<3, 8>>(device, job.batch, job.frames, job.headScale[0], job.headScale[1], job.half);
-            both->GetFirst().SetSpectralConvergence(job.spectralConvergence);
-            both->GetSecond().SetSpectralConvergence(job.spectralConvergence);
+            SetLoss(both->GetFirst());
+            SetLoss(both->GetSecond());
             AddLosses(*both);
             both->SetData(data.values.data(), data.values.size());
             return;
@@ -102,14 +104,14 @@ public:
         if (job.active[0])
         {
             lite = std::make_unique<GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half);
-            lite->SetSpectralConvergence(job.spectralConvergence);
+            SetLoss(*lite);
             AddLosses(*lite);
             lite->SetData(data.values.data(), data.values.size());
         }
         if (job.active[1])
         {
             full = std::make_unique<GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half);
-            full->SetSpectralConvergence(job.spectralConvergence);
+            SetLoss(*full);
             AddLosses(*full);
             full->SetData(data.values.data(), data.values.size());
         }
@@ -119,7 +121,7 @@ public:
                 {
                     using A2 = typename std::decay_t<decltype(pair)>::element_type;
                     pair = std::make_unique<A2>(on, job.batch / 2, job.frames, headScale, job.half);
-                    pair->SetSpectralConvergence(job.spectralConvergence);
+                    SetLoss(*pair);
                     AddLosses(*pair);
                     pair->SetData(data.values.data(), data.values.size());
                     pair->SetSplit(job.batch);
@@ -154,7 +156,7 @@ public:
             for (size_t w = 0; w < job.batch; w++)
                 targets[w] = capture.target.data() + windows[w].position + ReceptiveField;
             for (size_t m = 0; m < losses.size(); m++)
-                losses[m]->Prepare({ targets, job.frames, capture.synthetic }, lossTables[m]);
+                losses[m]->Prepare({ targets, job.frames, capture.synthetic, capture.mseScale, job.muteWeight.value_or(1), medianPower }, lossTables[m]);
         }
 
         std::vector<Vector*> params;
@@ -459,7 +461,32 @@ protected:
     std::unique_ptr<gpugrad::GpuDevice> second;
     std::vector<std::unique_ptr<modules::LossModule>> losses;    // used by the networks: declared before them
     std::vector<std::vector<float>> lossTables;                  // their numbers for this step
+    double medianPower = 0;                                      // only computed for the modules
     std::vector<const float*> targets;                           // the windows of this step
+
+    template <typename Network>
+    void SetLoss(Network& network)
+    {
+        network.SetSpectralConvergence(job.spectralConvergence);
+        network.SetSpectralFloor(job.spectralFloor);
+        network.SetWaveform(!WaveformModule(job));
+    }
+
+    // Of the training captures that are not synthetic, for the modules
+    static double MedianPower(const std::vector<Capture>& captures)
+    {
+        std::vector<double> powers;
+        for (const Capture& capture : captures)
+        {
+            double sum = 0;
+            for (const float v : capture.target)
+                sum += (double)v * v;
+            if (!capture.synthetic && sum > 0)
+                powers.push_back(sum / (double)capture.target.size());
+        }
+        std::sort(powers.begin(), powers.end());
+        return powers.empty() ? 0 : (powers[(powers.size() - 1) / 2] + powers[powers.size() / 2]) / 2;
+    }
 
     template <typename Network>
     void AddLosses(Network& network)

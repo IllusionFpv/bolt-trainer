@@ -66,7 +66,7 @@ int main()
         context->Upload(gradient, before.data());
         context->Begin();
         context->RecordUpload(at, table.data(), table.size());
-        module.Record(*context, at, out, gradient, Frames, Windows);
+        module.Record(*context, { at, out, gradient, Frames, Windows, 0, 0 });    // it does not read the target
         context->Submit();
         context->Download(gradient, after.data());
 

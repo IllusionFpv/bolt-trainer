@@ -338,10 +338,8 @@ inline void RefuseUnsupported(const Json& spec, const Json& payload)
     const Json& learning = spec.at("learning");
     const Json& model = spec.at("model");
     const Json& options = spec.at("preferences").at("advanced_training");
-    const Json loss = model.value("loss", Json::object()), trainer = learning.value("trainer", Json::object());
+    const Json loss = model.value("loss", Json::object());
     const Json net = model.value("net", Json::object()).value("config", Json::object());
-    auto on = [](const Json& from, const char* key) { return from.contains(key) && from[key].is_boolean() && from[key].get<bool>(); };
-    auto off = [](const Json& from, const char* key) { return from.contains(key) && from[key].is_boolean() && !from[key].get<bool>(); };
     auto number = [](const Json& from, const char* key, double otherwise) { return from.contains(key) && from[key].is_number() ? from[key].get<double>() : otherwise; };
 
     std::vector<std::string> found;
@@ -349,12 +347,6 @@ inline void RefuseUnsupported(const Json& spec, const Json& payload)
     refuse((options.contains("a2_activation") && options["a2_activation"] != "LeakyReLU") || OtherActivation(net)
         || OtherActivation(payload.value("config", Json::object())), "a2_activation (only LeakyReLU)");
     refuse(number(options, "trainable_ir_taps", 0) != 0 || number(net, "trainable_ir_taps", 0) != 0, "trainable_ir_taps");
-    refuse(on(options, "deterministic_training") || on(trainer, "deterministic"), "deterministic_training");
-    if (number(loss, "mrstft_weight", 0) != 0)    // without the MRSTFT these two mean nothing
-    {
-        refuse(number(options, "mrstft_floor_dbfs", -300) > -300 || number(loss, "mrstft_floor_dbfs", -300) > -300, "mrstft_floor_dbfs");
-        refuse(off(options, "mrstft_spectral_convergence") || off(loss, "mrstft_spectral_convergence"), "mrstft_spectral_convergence off");
-    }
     std::string all;
     for (const std::string& name : found)
         all += (all.empty() ? "" : ", ") + name;
@@ -405,6 +397,8 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
         Require(weight.is_number() && weight.get<double>() >= 0 && weight.get<double>() <= 100, "synthetic_mute_loss_weight (0 to 100)");
         job.muteWeight = weight.get<double>();
     }
+    if (const std::string problem = WaveformProblem(job); !problem.empty())
+        Require(false, problem);
     const std::string kind = model.value("optimizer", Json::object()).value("class", options.value("optimizer", "Adam"));
     Require(kind == "Adam" || kind == "AdamW", "optimizer " + kind + " (only Adam and AdamW)");
     job.adamW = kind == "AdamW";
@@ -451,6 +445,18 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
         ? trainer.at("gradient_clip_val").get<double>() : 0.0;
     if (const Json weight = model.at("loss").value("mrstft_weight", Json()); !weight.is_null())    // null = off, from 0.11
         job.mrstftWeight = weight.get<double>();
+    if (job.mrstftWeight != 0)    // without the MRSTFT these two mean nothing. What the engines read, or else the setting
+    {
+        auto setting = [&](const char* key, const Json& standard) { return model.at("loss").value(key, options.value(key, standard)); };
+        const Json floor = setting("mrstft_floor_dbfs", -300.0), convergence = setting("mrstft_spectral_convergence", true);
+        Require(floor.is_number() && floor.get<double>() >= -300 && floor.get<double>() <= 0, "mrstft_floor_dbfs (-300 to 0)");
+        Require(convergence.is_boolean(), "mrstft_spectral_convergence (true or false)");
+        job.spectralFloor = floor.get<double>();
+        job.spectralConvergence = convergence.get<bool>();
+    }
+    // Nothing to do for it: on one machine a training done twice is already identical (tests/regression.py --exact)
+    const Json repeat = trainer.contains("deterministic") ? trainer.at("deterministic") : options.value("deterministic_training", Json(false));
+    job.deterministic = repeat.is_boolean() && repeat.get<bool>();
     job.seed = learning.value("seed", 938);
 
     if (job.isStatic)
