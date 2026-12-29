@@ -94,6 +94,7 @@ struct Job
     // Synthetic silent captures: with a value they are weighed like ParaNAM Trainer 0.11 does (core/loss.h), without one as before it
     std::optional<double> muteWeight;
     uint32_t seed = 938;
+    bool fastTanh = false;    // the activation of the layers: NAM's Fasttanh instead of LeakyReLU
     bool half = false;    // 16-bit activations and layer gradients
 };
 }

@@ -116,6 +116,7 @@ A real example (a TS808), shortened:
 |---|---|
 | `model.widths` | networks to train: `lite`, `full` or both |
 | `model.hypernetwork` | hidden layers, rank, activation (`LeakyReLU` or `ReLU`); `dilated_convolutions` = modulate those too |
+| `model.activation` | optional: `LeakyReLU` (as usual) or `Fasttanh`, NAM's smooth activation, for the layers of the network. Slower: about 20% on the card, 10% on the processor. The player must support it |
 | `controls` | in the order of the `.pnam`. Knob: from `min..max` to -1..1. Switch: one input per position, 0 or 1. `index` is optional (display order) |
 | `metadata` | copied into the `.pnam` |
 | `linear_volume` | optional: a volume that comes after the network, with the curve measured by ParaNAM Trainer (its `output_gain`). Copied into `extensions.linear_volume` of the `.pnam`; its name must not be in `controls` |

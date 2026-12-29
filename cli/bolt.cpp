@@ -97,7 +97,7 @@ void Picture(pnam::Screen& screen, pnam::Job& job)
     // static: the network learns the capture at another level (read at every drawing: bolt watch finds it in progress.json)
     net.play = [channels, scale = job.headScale[side], volts, &job](const std::vector<float>& weights, const std::vector<float>& input)
         {
-            std::vector<float> out = pnam::Wave(weights, (int)channels, scale, input);
+            std::vector<float> out = pnam::Wave(weights, (int)channels, scale, input, job.fastTanh);
             for (float& v : out)
                 v = (float)(v * volts / job.normalization);
             return out;
@@ -200,7 +200,7 @@ void Describe(pnam::Screen& screen, const pnam::Job& job, const pnam::fs::path& 
 {
     screen.info = { "device: " + device, UniformRow(uniform),
         std::string("network: ") + (!job.active[0] ? "Full only" : !job.active[1] ? "Lite only" : "Full + Lite")
-            + (job.half ? "   16-bit activations" : "   32-bit"),
+            + (job.half ? "   16-bit activations" : "   32-bit") + (job.fastTanh ? "   Fasttanh" : ""),
         "captures: " + std::to_string(job.train.size()) + "   validations: " + std::to_string(job.validation.size()) };
     for (std::string& row : Recipe(job))
         screen.info.push_back(std::move(row));

@@ -48,7 +48,6 @@ No module can do these: they change something that Bolt already has.
 
 | Option | What to do |
 |---|---|
-| `a2_activation`: `Fasttanh` | the activation of the network becomes a choice of the job; export and `bolt eval` too |
 | `checkpoint_method`, `checkpoint_alpha`, `train_esr_every` | measure the ESR on the training captures too, and keep more than one candidate |
 
 ## The names of the modules

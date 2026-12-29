@@ -9,6 +9,8 @@
 
 #include <Eigen/Dense>
 
+#include "Activation.h"
+
 namespace pnam
 {
 inline constexpr int WaveKernels[23] = { 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6 };
@@ -16,7 +18,7 @@ inline constexpr int WaveDilations[23] = { 1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 1
 
 // The output for count samples, without the first warmup ones (they only fill the receptive field)
 inline std::vector<float> WaveAfter(const std::vector<float>& weights, int channels, float headScale, const float* x, size_t count,
-    size_t warmup)
+    size_t warmup, bool fastTanh = false)
 {
     using Rows = Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
     using Map = Eigen::Map<const Rows>;
@@ -48,7 +50,10 @@ inline std::vector<float> WaveAfter(const std::vector<float>& weights, int chann
         }
         z.noalias() += Map(w, c, 1) * in;
         w += c;
-        z = (z.array() < 0).select(z * 0.01f, z);
+        if (fastTanh)
+            z = z.unaryExpr([](float v) { return cpugrad::FastTanhT<float, 1>::Value(v); }).eval();
+        else
+            z = (z.array() < 0).select(z * 0.01f, z);
         head += z;
         const Map mix(w, c, c);
         w += c * c;
@@ -75,11 +80,11 @@ inline std::vector<float> WaveAfter(const std::vector<float>& weights, int chann
 }
 
 // Before the signal there is silence, and the network settles on it (with the biases, the response to zero is not zero), as on the GPU
-inline std::vector<float> Wave(const std::vector<float>& weights, int channels, float headScale, const std::vector<float>& signal)
+inline std::vector<float> Wave(const std::vector<float>& weights, int channels, float headScale, const std::vector<float>& signal, bool fastTanh = false)
 {
     constexpr size_t Warmup = 6346;    // the receptive field
     std::vector<float> x(Warmup, 0.0f);
     x.insert(x.end(), signal.begin(), signal.end());
-    return WaveAfter(weights, channels, headScale, x.data(), x.size(), Warmup);
+    return WaveAfter(weights, channels, headScale, x.data(), x.size(), Warmup, fastTanh);
 }
 }

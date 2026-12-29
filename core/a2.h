@@ -18,7 +18,7 @@ using namespace cpugrad;
 template <int Channels, int KernelSize, int Dilation, typename Backend>
 struct A2Layer
 {
-    A2Layer() : activation(ActivationType::LeakyReLU) {}
+    explicit A2Layer(ActivationType type) : activation(type) {}
 
     GraphModuleT<typename Backend::template Conv1D<Channels, Channels, KernelSize, true, Dilation>> conv;
     GraphModuleT<typename Backend::template Dense<1, Channels, false>> conditionMixIn;
@@ -36,7 +36,7 @@ class A2ModelT<Channels, std::integer_sequence<int, KernelSizes...>, std::intege
     using Layers = std::tuple<A2Layer<Channels, KernelSizes, Dilations, Backend>...>;
 
 public:
-    A2ModelT()
+    explicit A2ModelT(ActivationType activation = ActivationType::LeakyReLU) : layers(((void)KernelSizes, activation)...)
     {
         this->AddModules(rechannel);
         std::apply([&](auto&... layer) { (this->AddModules(layer.conv, layer.conditionMixIn, layer.oneByOne), ...); }, layers);

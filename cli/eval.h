@@ -33,6 +33,7 @@ struct EvalNetwork
     Branch branch;
     float headScale = 0;
     int channels = 0;
+    bool fastTanh = false;
 };
 
 // Weights of an A2 in the .nam order, head scale included (Lite 1871, Full 12146)
@@ -151,12 +152,16 @@ inline EvalNetwork LoadNetwork(const Json& payload, const std::string& size)
     EvalNetwork network;
     network.channels = layer.at("channels");
     Require(layer.at("kernel_sizes") == Json(WaveKernels) && layer.at("dilations") == Json(WaveDilations), "not an A2: other layers");
+    std::set<std::string> names;
     for (const Json& activation : layer.at("activation").is_array() ? layer.at("activation") : Json::array({ layer.at("activation") }))
     {
         const std::string name = activation.is_string() ? activation.get<std::string>() : activation.at("type").get<std::string>();
-        Require(name == "LeakyReLU" && (activation.is_string() || std::abs(activation.value("negative_slope", 0.01) - 0.01) < 1e-9),
-            "activation " + name + " (only LeakyReLU)");
+        Require(name == "Fasttanh" || (name == "LeakyReLU" && (activation.is_string() || std::abs(activation.value("negative_slope", 0.01) - 0.01) < 1e-9)),
+            "activation " + name + " (only LeakyReLU and Fasttanh)");
+        names.insert(name);
     }
+    Require(names.size() == 1, "not an A2: different activations");
+    network.fastTanh = names.contains("Fasttanh");
     for (const auto& [key, value] : layer.items())
         Require(!key.ends_with("_film") || !value.value("active", false), "FiLM models are not supported");
     const Json size1 = 1;
@@ -318,7 +323,7 @@ inline Vector EvalOutput(const Vector& weights, const EvalNetwork& network, cons
     for (size_t from = 0; from < length; from += Chunk)
     {
         const size_t count = std::min(Chunk, length - from);
-        const Vector part = WaveAfter(weights, network.channels, network.headScale, x.data() + from, ReceptiveField + count, ReceptiveField);
+        const Vector part = WaveAfter(weights, network.channels, network.headScale, x.data() + from, ReceptiveField + count, ReceptiveField, network.fastTanh);
         std::copy(part.begin(), part.end(), out.begin() + from);
     }
     return out;

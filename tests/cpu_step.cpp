@@ -147,13 +147,14 @@ int main(int argc, char** argv)
     }
 
     Values weights[2];
-    const struct { const char* name; pnam::StepKey key; bool convergence, module; double most, floor = -300; } cases[] = {
+    const struct { const char* name; pnam::StepKey key; bool convergence, module; double most, floor = -300; bool fastTanh = false; } cases[] = {
         { "MSE", { 1.3, 0, 0, 0, shift }, true, false, 1e-4 },
         { "MSE and pre-emphasis", { 1.3, 0, 0.7, 0.95, shift }, true, false, 1e-4 },
         { "MRSTFT", { 0, 0.5, 0, 0, shift }, true, false, 2e-2 },
         { "MRSTFT, log magnitude alone", { 0, 0.5, 0, 0, shift }, false, false, 2e-2 },
         { "MRSTFT with a floor", { 0, 0.5, 0, 0, shift }, true, false, 1e-3, -60 },
         { "MSE and RMS level", { 1, 0, 0, 0, shift }, true, true, 1e-4 },
+        { "all, Fasttanh", { 1.3, 0.0005, 0.7, 0.95, shift }, true, true, 1e-3, -300, true },
         { "all", { 1.3, 0.0005, 0.7, 0.95, shift }, true, true, 1e-3 } };
     for (const auto& c : cases)
     {
@@ -170,8 +171,10 @@ int main(int argc, char** argv)
             pnam::CpuNetworks alone({ true, true }, Batch, Frames, headScale, c.convergence, data.data(), 1);
             cpu.SetSpectralFloor(c.floor);
             alone.SetSpectralFloor(c.floor);
-            pnam::GpuA2<3> lite(device, Batch, Frames, headScale[0]);
-            pnam::GpuA2<8> full(device, Batch, Frames, headScale[1]);
+            cpu.SetFastTanh(c.fastTanh);
+            alone.SetFastTanh(c.fastTanh);
+            pnam::GpuA2<3> lite(device, Batch, Frames, headScale[0], false, nullptr, c.fastTanh);
+            pnam::GpuA2<8> full(device, Batch, Frames, headScale[1], false, nullptr, c.fastTanh);
             if (c.module)
             {
                 std::vector<const float*> targets;

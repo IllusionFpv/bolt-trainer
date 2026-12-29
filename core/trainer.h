@@ -105,6 +105,7 @@ public:
             cpu = std::make_unique<CpuNetworks>(job.active, job.batch, job.frames, job.headScale, job.spectralConvergence, data.values.data());
             cpu->SetSpectralFloor(job.spectralFloor);
             cpu->SetWaveform(!WaveformModule(job));
+            cpu->SetFastTanh(job.fastTanh);
             AddLosses(*cpu);
             if (!quiet)
                 std::printf("Training on the processor, %zu threads\n", cpu->Threads());
@@ -131,7 +132,7 @@ public:
         // Lite and Full together, if the GPU can keep them in one buffer; otherwise, or alone, each one on its own
         if (job.active[0] && job.active[1] && !second && GpuPair<3, 8>::Fits(device, job.batch, job.frames))
         {
-            both = std::make_unique<GpuPair<3, 8>>(device, job.batch, job.frames, job.headScale[0], job.headScale[1], job.half);
+            both = std::make_unique<GpuPair<3, 8>>(device, job.batch, job.frames, job.headScale[0], job.headScale[1], job.half, job.fastTanh);
             SetLoss(both->GetFirst());
             SetLoss(both->GetSecond());
             AddLosses(*both);
@@ -140,14 +141,14 @@ public:
         }
         if (job.active[0])
         {
-            lite = std::make_unique<GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half);
+            lite = std::make_unique<GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half, nullptr, job.fastTanh);
             SetLoss(*lite);
             AddLosses(*lite);
             lite->SetData(data.values.data(), data.values.size());
         }
         if (job.active[1])
         {
-            full = std::make_unique<GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half);
+            full = std::make_unique<GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half, nullptr, job.fastTanh);
             SetLoss(*full);
             AddLosses(*full);
             full->SetData(data.values.data(), data.values.size());
@@ -157,7 +158,7 @@ public:
             auto part = [&](auto& pair, gpugrad::GpuDevice& on, float headScale)
                 {
                     using A2 = typename std::decay_t<decltype(pair)>::element_type;
-                    pair = std::make_unique<A2>(on, job.batch / 2, job.frames, headScale, job.half);
+                    pair = std::make_unique<A2>(on, job.batch / 2, job.frames, headScale, job.half, nullptr, job.fastTanh);
                     SetLoss(*pair);
                     AddLosses(*pair);
                     pair->SetData(data.values.data(), data.values.size());

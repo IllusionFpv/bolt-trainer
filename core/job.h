@@ -308,26 +308,40 @@ inline void LoadStaticBranch(Job& job, size_t side, const Json& weights)
     job.branches[side].params = { std::move(flat) };
 }
 
-// True if an "activation" in there (a name, an object, or a list per layer) is not LeakyReLU. The hypernetwork has its own
-inline bool OtherActivation(const Json& config)
+// The names of every "activation" in there (a name, an object, or a list per layer). The hypernetwork has its own
+inline void ListActivations(const Json& config, std::set<std::string>& names)
 {
-    auto other = [](const Json& value)
+    auto add = [&](const Json& value)
         {
             const Json name = value.is_object() ? value.value("type", value.value("name", Json())) : value;
-            return !name.is_null() && name != "LeakyReLU";
+            if (!name.is_null())
+                names.insert(name.is_string() ? name.get<std::string>() : name.dump());
         };
-    if (config.is_object())
-    {
-        for (const auto& [key, value] : config.items())
-        {
-            if (key == "hypernet")
-                continue;
-            if (key == "activation" ? (value.is_array() ? std::any_of(value.begin(), value.end(), other) : other(value)) : OtherActivation(value))
-                return true;
-        }
-        return false;
-    }
-    return config.is_array() && std::any_of(config.begin(), config.end(), [](const Json& item) { return item.is_structured() && OtherActivation(item); });
+    if (config.is_array())
+        for (const Json& item : config)
+            ListActivations(item, names);
+    if (!config.is_object())
+        return;
+    for (const auto& [key, value] : config.items())
+        if (key == "activation" && value.is_array())
+            std::for_each(value.begin(), value.end(), add);
+        else if (key == "activation")
+            add(value);
+        else if (key != "hypernet")
+            ListActivations(value, names);
+}
+
+// The activation of the layers in a job of ParaNAM Trainer: the setting, the network and the template must say the same.
+// Empty: LeakyReLU
+inline std::set<std::string> LayerActivations(const Json& spec, const Json& payload)
+{
+    std::set<std::string> names;
+    const Json& options = spec.at("preferences").at("advanced_training");
+    if (options.contains("a2_activation"))
+        ListActivations({ { "activation", options["a2_activation"] } }, names);
+    ListActivations(spec.at("model").value("net", Json::object()).value("config", Json::object()), names);
+    ListActivations(payload.value("config", Json::object()), names);
+    return names;
 }
 
 // The settings of ParaNAM Trainer that change the training and Bolt does not have: refused, never left out in silence
@@ -344,8 +358,9 @@ inline void RefuseUnsupported(const Json& spec, const Json& payload)
 
     std::vector<std::string> found;
     auto refuse = [&](bool wanted, const char* what) { if (wanted) found.push_back(what); };
-    refuse((options.contains("a2_activation") && options["a2_activation"] != "LeakyReLU") || OtherActivation(net)
-        || OtherActivation(payload.value("config", Json::object())), "a2_activation (only LeakyReLU)");
+    const std::set<std::string> activations = LayerActivations(spec, payload);
+    refuse(activations.size() > 1 || (!activations.empty() && *activations.begin() != "LeakyReLU" && *activations.begin() != "Fasttanh"),
+        "a2_activation (LeakyReLU or Fasttanh, the same in the whole job)");
     refuse(number(options, "trainable_ir_taps", 0) != 0 || number(net, "trainable_ir_taps", 0) != 0, "trainable_ir_taps");
     std::string all;
     for (const std::string& name : found)
@@ -413,6 +428,7 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     if (flavor == "packed" && model.value("loss", Json::object()).value("training_recipe", "a2") == "legacy")    // branch_loss_reduction: mean
         job.lossFactor = 0.5;
 
+    job.fastTanh = LayerActivations(spec, payload).contains("Fasttanh");
     job.payload = payload;
     job.shapes = tmpl.value("shapes", Json::array());
     job.metadata = model.value("metadata", Json::object());

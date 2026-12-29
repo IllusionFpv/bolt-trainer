@@ -146,6 +146,7 @@ BROKEN = [
     ("modules, not an object", lambda j: j["training"].update(modules=["rms_level"]), ["training.modules", "object"]),
     ("mse with dual_file_esr parameters", lambda j: j["training"]["loss"].update(waveform="mse"), ["pre_emphasis"]),
     ("short window with the spectral loss", lambda j: j["training"].update(window=1024), ["window"]),
+    ("activation", lambda j: j["model"].update(activation="Tanh"), ["model.activation", "Fasttanh"]),
     ("width", lambda j: j["model"].update(widths=["nano"]), ["widths"]),
     ("empty widths", lambda j: j["model"].update(widths=[]), ["widths"]),
     ("min and max", lambda j: j["controls"][0].update(min=10), ["Gain", "min"]),
@@ -585,6 +586,11 @@ def refusing(exe, test, folder: Path) -> None:
     for path, value, word in REFUSED:
         code, text = said([(path, value)])
         test(f"ParaNAM job: {path} = {value} refused", code == 3 and "not supported" in text and word in text, text)
+    everywhere = [(path, json.loads(json.dumps(value))) for path, value, word in REFUSED if word == "a2_activation"]    # one alone disagrees with the others
+    code, text = said(everywhere)
+    test("ParaNAM job: Fasttanh in the whole job", len(everywhere) == 3 and "a2_activation" not in text, text)
+    code, text = said([(path, json.loads(json.dumps(value).replace("Fasttanh", "Tanh"))) for path, value in everywhere])
+    test("ParaNAM job: another activation refused", code == 3 and "a2_activation" in text, text)
     code, text = said([("model.check_nonfinite_gradients", True)])
     test("ParaNAM job: the gradient check is always there", "nonfinite" not in text, text)
     code, text = said([("learning.waveform_loss", "dual_file_esr_level"), ("learning.rms_level_weight", 9)])
@@ -1038,6 +1044,42 @@ def occupied(exe, test, folder, job) -> None:
     command.unlink(missing_ok=True)
 
 
+def fasttanh(exe, test) -> None:
+    """The other activation of the layers: trained, written in the model, played by bolt eval as during the training."""
+    def one(static):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "job"
+            job = make_static(folder) if static else make_job(folder)
+            job["model"]["activation"], job["training"]["window"] = "Fasttanh", 2048
+            (folder / "job.json").write_text(json.dumps(job), "utf-8")
+            model, table = folder / ("model.nam" if static else "model.pnam"), folder / "e.csv"
+            r = run(exe, "train", folder)
+            if r.returncode:
+                return False, False, False, r.stdout[-300:] + r.stderr
+            payload = json.loads(model.read_text("utf-8"))
+            configs = [(sub["model"] if static else sub)["config"] for sub in payload["config"]["submodels"]]
+            written = all(c["layers"][0]["activation"] == [{"type": "Fasttanh"}] * 23 for c in configs) and len(configs) == 2
+
+            def esr(changed):
+                for c in configs:
+                    c["layers"][0]["activation"] = [{"type": "LeakyReLU", "negative_slope": 0.01} if changed else {"type": "Fasttanh"}] * 23
+                model.write_text(json.dumps(payload), "utf-8")
+                e = run(exe, "eval", model, folder, "--csv", table)
+                return float(next(csv.DictReader(io.StringIO(table.read_text("utf-8"))))["esr"]) if e.returncode == 0 else math.nan
+            right, wrong = esr(False), esr(True)
+            job["model"]["activation"], job["training"]["epochs"] = "LeakyReLU", 3
+            (folder / "job.json").write_text(json.dumps(job), "utf-8")
+            other = run(exe, "train", folder)
+            return written, right != wrong and right > 0 and wrong > 0, other.returncode == 3, (right, wrong, other.stderr[-300:])
+
+    for static in (False, True):
+        written, played, refused, detail = one(static)
+        kind = "static" if static else "parametric"
+        test(f"Fasttanh, {kind}: trained, in the model", written, detail)
+        test(f"Fasttanh, {kind}: bolt eval plays it", played, detail)
+        test(f"Fasttanh, {kind}: the checkpoint is not for the other activation", refused, detail)
+
+
 def held(exe, test) -> None:
     """Another program that keeps opening the files: on Windows a file held open cannot be replaced."""
     def one(name):
@@ -1098,6 +1140,7 @@ def training(exe, short=False) -> Tests:
         test("info: the recipe", all(w in shown for w in (f"uniform weights: {uniform}", "batch: 4", "learning rate: ", "hypernetwork: ", "rank: ",
              "weight decay: ", "loss: ")), shown[-1500:])
         held(exe, test)
+        fasttanh(exe, test)
         if short:
             return test
         best = p["best_esr"]

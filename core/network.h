@@ -6,9 +6,17 @@
 #include <cstddef>
 #include <span>
 
+#include "Activation.h"
+
 namespace pnam
 {
 constexpr size_t ReceptiveField = 6346;
+
+// Of the layers of the A2: LeakyReLU, or cpugrad's FastTanh ("Fasttanh" in the .nam)
+inline cpugrad::ActivationType Activation(bool fastTanh)
+{
+    return fastTanh ? cpugrad::ActivationType::FastTanh : cpugrad::ActivationType::LeakyReLU;
+}
 
 class Network
 {

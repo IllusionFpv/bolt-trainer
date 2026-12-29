@@ -212,7 +212,7 @@ template <int Channels>
 class CpuCopyA2 final : public CpuCopy, private cpugrad::TrainingContextT<float>
 {
 public:
-    CpuCopyA2(size_t frames, float headScale)
+    CpuCopyA2(size_t frames, float headScale, bool fastTanh) : model(Activation(fastTanh))
     {
         model.SetHeadScale(headScale);
         model.SetTrainingContext(this);
@@ -285,6 +285,7 @@ public:
     // As those of GpuA2. Before the first step
     void SetSpectralFloor(double level) { spectralFloor = level; }
     void SetWaveform(bool on) { waveform = on; }
+    void SetFastTanh(bool on) { fastTanh = on; }
 
     // Another term of the loss, after the waveform. The module must live as long as this
     void AddLoss(const modules::LossModule& module) { losses.push_back(&module); }
@@ -360,8 +361,8 @@ private:
         const float* Run(size_t w, std::span<const float> weights, const float* input)
         {
             if (!copies[w])
-                index ? (void)(copies[w] = std::make_unique<CpuCopyA2<8>>(owner.frames, headScale))
-                      : (void)(copies[w] = std::make_unique<CpuCopyA2<3>>(owner.frames, headScale));
+                index ? (void)(copies[w] = std::make_unique<CpuCopyA2<8>>(owner.frames, headScale, owner.fastTanh))
+                      : (void)(copies[w] = std::make_unique<CpuCopyA2<3>>(owner.frames, headScale, owner.fastTanh));
             return copies[w]->Forward(weights, input);
         }
 
@@ -453,7 +454,7 @@ private:
     }
 
     size_t batch, frames;
-    bool convergence, waveform = true;
+    bool convergence, waveform = true, fastTanh = false;
     double spectralFloor = -300;
     const float* data;
     std::vector<const modules::LossModule*> losses;

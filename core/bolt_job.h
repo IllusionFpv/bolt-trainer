@@ -242,13 +242,13 @@ inline Json ExportControls(const Json& controls)
 }
 
 // The only layer array of an A2, as it is written in the .nam and in the .pnam
-inline Json LayerConfig(size_t channels)
+inline Json LayerConfig(size_t channels, bool fastTanh)
 {
     const Json off = { { "active", false }, { "shift", true }, { "groups", 1 } };
     Json layer = { { "input_size", 1 }, { "condition_size", 1 },
         { "head", { { "out_channels", 1 }, { "kernel_size", A2Head }, { "bias", true } } }, { "channels", channels }, { "bottleneck", channels },
         { "kernel_sizes", A2Sizes }, { "dilations", A2Steps },
-        { "activation", std::vector<Json>(23, { { "type", "LeakyReLU" }, { "negative_slope", 0.01 } }) },
+        { "activation", std::vector<Json>(23, fastTanh ? Json{ { "type", "Fasttanh" } } : Json{ { "type", "LeakyReLU" }, { "negative_slope", 0.01 } }) },
         { "head1x1", { { "active", false }, { "out_channels", 1 }, { "groups", 1 } } }, { "layer1x1", { { "active", true }, { "groups", 1 } } },
         { "groups_input", 1 }, { "groups_input_mixin", 1 }, { "gating_mode", std::vector<std::string>(23, "none") },
         { "secondary_activation", std::vector<Json>(23) }, { "slimmable", nullptr } };
@@ -261,7 +261,8 @@ inline Json LayerConfig(size_t channels)
 // Structure and initial weights. ParaNAM's rules: base and hidden layers uniform in +-1/sqrt(inputs) (like PyTorch), last
 // hypernetwork layer at zero, normal anchor (0.01) on half of the low-rank components, so the product starts from zero
 // but the gradient reaches both factors.
-inline Model BuildModel(const Json& controls, const Json& metadata, const Hypernetwork& hyper, double headScale, int sampleRate, uint32_t seed)
+inline Model BuildModel(const Json& controls, const Json& metadata, const Hypernetwork& hyper, double headScale, int sampleRate, uint32_t seed,
+    bool fastTanh = false)
 {
     const Json params = ExportControls(controls);
     Json config = { { "hidden_sizes", hyper.hidden }, { "activation", hyper.activation }, { "mode", "low_rank" }, { "rank", hyper.rank },
@@ -331,7 +332,7 @@ inline Model BuildModel(const Json& controls, const Json& metadata, const Hypern
             weights.push_back(value);
         shapes.push_back(std::move(tensors));
 
-        Json layer = LayerConfig(channels);
+        Json layer = LayerConfig(channels, fastTanh);
         Json full = config;
         full["delta_map"] = std::move(map);
         submodels.push_back({ { "name", side ? "full" : "lite" }, { "max_value", side ? 1.0 : 0.5 }, { "architecture", "HyperWaveNet" },
@@ -350,7 +351,7 @@ inline Model BuildModel(const Json& controls, const Json& metadata, const Hypern
 }
 
 // The same for a static model: no controls, so no hypernetwork, and each network with its own weights
-inline Model BuildStaticModel(const Json& metadata, double headScale, int sampleRate, uint32_t seed)
+inline Model BuildStaticModel(const Json& metadata, double headScale, int sampleRate, uint32_t seed, bool fastTanh)
 {
     Random random(seed);
     Json submodels = Json::array();
@@ -363,7 +364,7 @@ inline Model BuildStaticModel(const Json& metadata, double headScale, int sample
         weights.push_back((float)headScale);
         submodels.push_back({ { "max_value", side ? 1.0 : 0.5 },
             { "model", { { "version", "0.7.0" }, { "architecture", "WaveNet" }, { "metadata", metadata }, { "sample_rate", sampleRate },
-                { "config", { { "layers", Json::array({ LayerConfig(A2Channels[side]) }) }, { "head", nullptr }, { "head_scale", headScale } } },
+                { "config", { { "layers", Json::array({ LayerConfig(A2Channels[side], fastTanh) }) }, { "head", nullptr }, { "head_scale", headScale } } },
                 { "weights", std::move(weights) } } } });
     }
     Model model;
@@ -486,11 +487,12 @@ private:
 
     void ReadModel(const Json& model)
     {
-        if (!(job.isStatic ? check.Keys(model, "model", { "type", "widths" }, { "head_scale" })
-                : check.Keys(model, "model", { "type", "widths", "hypernetwork" }, { "head_scale" })))
+        if (!(job.isStatic ? check.Keys(model, "model", { "type", "widths" }, { "head_scale", "activation" })
+                : check.Keys(model, "model", { "type", "widths", "hypernetwork" }, { "head_scale", "activation" })))
             return;
         check.Text(model, "type", "model", "hyper-a2", { "hyper-a2", "a2" });
         headScale = check.Number(model, "head_scale", "model", 0.01, 1e-6, 1000);
+        job.fastTanh = check.Text(model, "activation", "model", "LeakyReLU", { "LeakyReLU", "Fasttanh" }) == "Fasttanh";
 
         std::set<std::string> widths;
         if (model.at("widths").is_array())
@@ -737,7 +739,7 @@ private:
 
     void AssembleStatic()
     {
-        Model model = BuildStaticModel(job.metadata, headScale, job.sampleRate, job.seed);
+        Model model = BuildStaticModel(job.metadata, headScale, job.sampleRate, job.seed, job.fastTanh);
         Json& submodels = model.payload["config"]["submodels"];
         size_t total = 0, at = 0;
         for (const Json& sub : submodels)
@@ -760,8 +762,10 @@ private:
         }
         job.shapes = std::move(model.shapes);
         job.payload = std::move(model.payload);
-        job.signature = Fingerprint({ { "type", "a2" }, { "head_scale", headScale }, { "widths", { job.active[0], job.active[1] } },
-            { "sample_rate", job.sampleRate } });
+        Json network = { { "type", "a2" }, { "head_scale", headScale }, { "widths", { job.active[0], job.active[1] } }, { "sample_rate", job.sampleRate } };
+        if (job.fastTanh)    // the usual one is not named: the checkpoints made before this stay good
+            network["activation"] = "Fasttanh";
+        job.signature = Fingerprint(network);
     }
 
     // Model, weights and fingerprints, once the entries are checked
@@ -775,7 +779,7 @@ private:
             AssembleStatic();
             return;
         }
-        Model model = BuildModel(root.at("controls"), job.metadata, hyper, headScale, job.sampleRate, job.seed);
+        Model model = BuildModel(root.at("controls"), job.metadata, hyper, headScale, job.sampleRate, job.seed, job.fastTanh);
 
         if (Vector given; GivenWeights(model.payload.at("weights").size(), given))
             model.payload["weights"] = given;
@@ -793,6 +797,8 @@ private:
         network.erase("submodels");
         network["widths"] = { job.active[0], job.active[1] };
         network["sample_rate"] = job.sampleRate;
+        if (job.fastTanh)    // as for the static one
+            network["activation"] = "Fasttanh";
         job.signature = Fingerprint(network);
     }
 

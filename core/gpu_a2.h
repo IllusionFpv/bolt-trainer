@@ -45,13 +45,14 @@ public:
     // batch windows of frames output samples (the input of each one has ReceptiveField extra samples). shared: the memory of a
     // GpuPair, together with the other network
     GpuA2(gpugrad::GpuDevice& device, size_t batch, size_t frames, float headScale, bool half = false,
-        std::shared_ptr<gpugrad::GpuTrainingContext> shared = nullptr) :
+        std::shared_ptr<gpugrad::GpuTrainingContext> shared = nullptr, bool fastTanh = false) :
         batch(batch),
         frames(frames),
         count(WeightCount()),
         owner(shared ? shared : std::make_shared<gpugrad::GpuTrainingContext>(device, batch, ParameterFloats(), ArenaFloats(batch, frames + ReceptiveField))),
         context(*owner),
-        firstBlock(context.GetGradientBlocks().size())
+        firstBlock(context.GetGradientBlocks().size()),
+        model(Activation(fastTanh))
     {
         model.SetHeadScale(headScale);
         context.SetHalfMemory(half);    // 16-bit activations and layer gradients
@@ -496,10 +497,10 @@ public:
         return (Parameters() * alignment + 16 + Arena(batch, frames)) * sizeof(float) <= device.GetMaxBufferBytes();
     }
 
-    GpuPair(gpugrad::GpuDevice& device, size_t batch, size_t frames, float firstHeadScale, float secondHeadScale, bool half) :
+    GpuPair(gpugrad::GpuDevice& device, size_t batch, size_t frames, float firstHeadScale, float secondHeadScale, bool half, bool fastTanh = false) :
         context(std::make_shared<gpugrad::GpuTrainingContext>(device, batch, Parameters(), Arena(batch, frames))),
-        first(std::make_unique<GpuA2<First>>(device, batch, frames, firstHeadScale, half, context)),
-        second(std::make_unique<GpuA2<Second>>(device, batch, frames, secondHeadScale, half, context))
+        first(std::make_unique<GpuA2<First>>(device, batch, frames, firstHeadScale, half, context, fastTanh)),
+        second(std::make_unique<GpuA2<Second>>(device, batch, frames, secondHeadScale, half, context, fastTanh))
     {
     }
 
