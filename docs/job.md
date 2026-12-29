@@ -58,8 +58,8 @@ of steps, unless it is set too.
 ## Rules
 
 1. **The job holds final values, not presets.** Preset names belong to the software that prepares the job.
-2. **An unknown key is an error**, never ignored. (With a ParaNAM Trainer job, Bolt rejects some options it cannot do, but
-   says nothing about the ones it does not know.)
+2. **An unknown key is an error**, never ignored. (With a ParaNAM Trainer job, Bolt rejects the options it cannot do,
+   and trains without the ones it does not know, but lists them.)
 3. **Only choices are written.** Bolt works out the shape of the A2, the position of the weights and the hypernetwork targets.
 4. **Portable:** paths are relative to the job, so the same folder works on a PC, Kaggle or Colab.
 5. **Version:** `version` changes only if an old job would no longer be read the same way. Adding an optional key does not
@@ -204,6 +204,8 @@ comparisons, `"initial_weights": "weights.f32"` (optional) takes them from a fil
   keeps being rewritten.
 - `skipped_steps`: steps thrown away in this run because their gradient was not made of finite numbers (normally 0). After 50
   in a row the training stops with `failed`.
+- `unknown_settings`: only in ParaNAM jobs, and only if there are some: the settings that Bolt does not know and left out, such as
+  `advanced_training.NAME`. `bolt train` and `bolt check` print them too; in `bolt check --json` the key is always there.
 - `elapsed`: seconds of training, over all the runs that resumed from one another; pauses do not count.
 - `global_step` is here, and there is no `resume-0.json`.
 - `uniform_weights`: how the card reads the weights. On with NVIDIA's driver, off elsewhere; `BOLT_UNIFORM_WEIGHTS=0` or `1` decides

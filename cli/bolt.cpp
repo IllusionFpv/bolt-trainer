@@ -204,6 +204,14 @@ std::vector<std::string> Recipe(const pnam::Job& job)
 }
 
 // The rows of the [i] panel
+std::string UnknownText(const pnam::Job& job)
+{
+    std::string text = "Not known to this Bolt, left out: ";
+    for (size_t i = 0; i < job.unknown.size(); i++)
+        text += (i ? ", " : "") + job.unknown[i];
+    return text;
+}
+
 void Describe(pnam::Screen& screen, const pnam::Job& job, const pnam::fs::path& dir, const std::string& device, const std::string& uniform)
 {
     screen.info = { "device: " + device, UniformRow(uniform),
@@ -241,6 +249,7 @@ public:
         }
         pnam::Control control(jobDir, DeviceName(), OnCpu(), Uniform());
         control.Resume(epoch);
+        control.Unknown(job.unknown);
 
         pnam::Screen screen;
         pnam::Screen::State view;
@@ -252,6 +261,8 @@ public:
             screen.lite.active = job.active[0];
             Describe(screen, job, jobDir, DeviceName(), Uniform() ? "on" : "off");
             screen.info.push_back("model: " + pnam::Utf8(pnamPath));
+            if (!job.unknown.empty())
+                screen.info.push_back(UnknownText(job));
             for (const pnam::Json& record : control.History())
             {
                 if (job.active[1] && record.at("full").is_number())
@@ -671,12 +682,14 @@ int CheckJob(const pnam::fs::path& path, const pnam::fs::path& dataDir, bool jso
         problems = { e.what() };
     }
     if (json)
-        std::printf("%s\n", pnam::Json({ { "ok", problems.empty() }, { "problems", problems } }).dump(-1, ' ', false, pnam::Json::error_handler_t::replace).c_str());
+        std::printf("%s\n", pnam::Json({ { "ok", problems.empty() }, { "problems", problems }, { "unknown_settings", job.unknown } }).dump(-1, ' ', false, pnam::Json::error_handler_t::replace).c_str());
     else if (problems.empty())
         std::printf("The job can be trained: %s, %zu epochs\n",
             !job.active[0] ? "Full only" : !job.active[1] ? "Lite only" : "Full + Lite", job.epochs);
     else
         std::printf("%s\n", pnam::JobError::Join(problems).c_str());
+    if (!json && !job.unknown.empty())
+        std::printf("%s\n", UnknownText(job).c_str());
     return problems.empty() ? 0 : 3;
 }
 
@@ -1431,6 +1444,8 @@ int main(int argc, char** argv)
         Training trainer(job, pnam::fs::path(argv[0]).parent_path() / "loudness_input.wav", onCpu ? "cpu" : gpus);
         std::printf("%s: %zu captures, %zu validations, batch %zu, NY %zu\n", trainer.DeviceName().c_str(), job.train.size(),
             job.validation.size(), job.batch, job.frames);
+        if (!job.unknown.empty())
+            std::printf("%s\n", UnknownText(job).c_str());
 
         if (!stepsDir.empty())
             Check(job, trainer, stepsDir);

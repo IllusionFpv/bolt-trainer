@@ -66,6 +66,7 @@ struct Job
 {
     // Bolt's job (job.json): its own output file names; false = ParaNAM Trainer's job, with the files its followers look for
     bool native = false;
+    std::vector<std::string> unknown;    // settings of a ParaNAM Trainer job that Bolt has never heard of: left out, and said
     // Fingerprints of network and controls, and of the validations: resuming compares them with the checkpoint (0 = unknown)
     uint64_t signature = 0, validationSignature = 0;
     std::vector<Capture> train, validation;

@@ -60,6 +60,14 @@ public:
             started = std::chrono::steady_clock::now();
     }
 
+    // Settings of the job left out because Bolt does not know them; the key is there only if there are some
+    void Unknown(const std::vector<std::string>& settings)
+    {
+        progress.erase("unknown_settings");
+        if (!settings.empty())
+            progress["unknown_settings"] = settings;
+    }
+
     // Seconds of training, all runs together; without the pauses
     double Elapsed() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(); }
 

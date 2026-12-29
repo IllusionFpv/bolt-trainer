@@ -1241,6 +1241,26 @@ def choosing(exe, test, software=False) -> None:
                          *(pool.submit(protocol, chunks) for chunks in (False, True))]:
                 done.result()
 
+        # a setting Bolt has never heard of is left out, but not in silence; those of ParaNAM Trainer that do not concern it are not named
+        folder = Path(tmp) / "unknown"
+        spec, _ = paranam_job(exe, folder, new_rate=3, not_set=None, fast_cpu_new=1)
+        train(folder, spec, 1)
+        spec["learning"]["new_loss"] = "x"
+        for row in spec["data"]["train"]:
+            row["new_gain"] = 2
+        spec["model"]["loss"].update(val_loss="esr", new_weight=0.5)
+        (folder / "spec.json").write_text(json.dumps(spec), "utf-8")
+        names = ["advanced_training.new_rate", "data.train.new_gain", "learning.new_loss", "model.loss.new_weight"]
+        found = json.loads(run(exe, "check", folder, "--json").stdout)
+        test("unknown settings: bolt check", found["ok"] and found["unknown_settings"] == names and ", ".join(names) in run(exe, "check", folder).stdout, found)
+        r, progress, _ = train(folder, spec, 1)
+        test("unknown settings: bolt train", r.returncode == 0 and ", ".join(names) in r.stdout and progress.get("unknown_settings") == names, r.stdout + r.stderr)
+        del spec["learning"]["new_loss"], spec["model"]["loss"]["new_weight"], spec["preferences"]["advanced_training"]["new_rate"]
+        for row in spec["data"]["train"]:
+            del row["new_gain"]
+        r, progress, _ = train(folder, spec, 1)
+        test("unknown settings: none", r.returncode == 0 and "Not known" not in r.stdout and "unknown_settings" not in progress, r.stdout + r.stderr)
+
         folder = Path(tmp) / "without"
         spec, _ = paranam_job(exe, folder, checkpoint_method="combined")
         del spec["data"]["train_evaluation"]

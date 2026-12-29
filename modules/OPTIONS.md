@@ -1,7 +1,7 @@
 # The options of ParaNAM Trainer
 
 What Bolt can do of the training options of ParaNAM Trainer 0.11.0 (`38ee358`: `paranam/recipes.py`, `paranam/fast_cpu_options.py`). What is missing is
-refused, not ignored. The names are ParaNAM Trainer's.
+refused, not ignored. A setting that is not in this version of ParaNAM Trainer is left out, and listed: `UnknownSettings()` in `core/job.h` has the known ones. The names are ParaNAM Trainer's.
 Who does what, and the hooks still to be made: [HOOKS.md](HOOKS.md).
 
 ## Missing

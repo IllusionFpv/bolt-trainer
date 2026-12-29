@@ -403,6 +403,56 @@ inline void RefuseUnsupported(const Json& spec, const Json& payload)
     Require(found.empty(), all);
 }
 
+// The settings that are neither read here nor known to make no difference. The job is good all the same: a new version of ParaNAM Trainer may write
+// something that does not concern the training, but whoever trains must know. null = not set. Known: the jobs of ParaNAM Trainer up to 0.11.0
+inline std::vector<std::string> UnknownSettings(const Json& spec)
+{
+    static const std::set<std::string>
+        learning = { "bolt_modules", "checkpoint_metric", "dual_floor_db", "dual_pre_emphasis", "dual_raw_weight", "export_checkpoints", "rms_level_min_rms_dbfs",
+            "rms_level_weight", "rms_loss_normalization", "rms_loss_normalization_exponent", "seed", "segment_esr_min_rms_dbfs", "separate_size_checkpoints",
+            "snr_noise_powers", "snr_weighted_loss_normalization", "synthetic_mute_loss_weight", "synthetic_mute_reference_rms", "synthetic_mute_train_indices",
+            "synthetic_mute_validation_indices", "torch_compile", "train_dataloader", "trainer", "trainer_fit_kwargs", "val_dataloader", "waveform_loss",
+            "waveform_loss_scale" },
+        trainer = { "accelerator", "benchmark", "deterministic", "devices", "enable_model_summary", "enable_progress_bar", "gradient_clip_algorithm",
+            "gradient_clip_val", "logger", "max_epochs", "num_sanity_val_steps", "precision" },
+        model = { "check_nonfinite_gradients", "hypernet_lr_scale", "loss", "lr_scheduler", "metadata", "net", "optimizer" },
+        loss = { "mrstft_floor_dbfs", "mrstft_spectral_convergence", "mrstft_weight", "synthetic_mute", "training_recipe", "val_loss" },
+        optimizer = { "class", "lr", "weight_decay" },
+        advanced = { "a2_activation", "a2_flavor", "branch_loss_reduction", "check_nonfinite_gradients", "checkpoint_alpha", "checkpoint_method",
+            "condition_dilated_convolutions", "cudnn_benchmark", "deterministic_training", "dual_floor_db", "dual_pre_emphasis", "dual_raw_weight", "fit_mrstft",
+            "gradient_clip_val", "gradient_clipping", "hypernetwork_hidden_layers", "hypernetwork_hidden_size", "hypernetwork_learning_rate",
+            "hypernetwork_lr_decay", "hypernetwork_lr_decay_factor", "hypernetwork_mode", "hypernetwork_rank", "hypernetwork_rate_preset", "hypernetwork_recipe",
+            "learning_rate", "lr_decay", "lr_decay_factor", "mrstft_floor_dbfs", "mrstft_spectral_convergence", "mrstft_weight", "ny", "optimizer", "rate_preset",
+            "rms_level_min_rms_dbfs", "rms_level_weight", "rms_loss_normalization", "rms_loss_normalization_exponent", "segment_esr_min_rms_dbfs",
+            "snr_weighted_loss_normalization", "synthetic_mute_loss_weight", "synthetic_mute_reference_rms", "train_esr_every", "trainable_ir_taps",
+            "training_seed", "waveform_loss", "waveform_loss_scale", "weight_decay" },
+        data = { "allow_variable_validation_lengths", "common", "joint", "train", "train_evaluation", "type", "validation" },
+        row = { "delay", "input_gain", "ny", "params", "require_input_pre_silence", "start_samples", "start_seconds", "stop_samples", "stop_seconds", "x_path",
+            "y_path", "y_scale" };
+
+    std::set<std::string> found;    // each one once, also if every capture has it
+    auto look = [&](const Json& section, const std::string& name, const std::set<std::string>& known)
+        {
+            if (section.is_object())
+                for (const auto& [key, value] : section.items())
+                    if (!value.is_null() && !known.contains(key) && !(name == "advanced_training" && key.starts_with("fast_cpu_")))    // only speed
+                        found.insert(name + "." + key);
+        };
+    auto part = [](const Json& from, const char* key) { return from.is_object() ? from.value(key, Json()) : Json(); };
+    look(part(spec, "learning"), "learning", learning);
+    look(part(part(spec, "learning"), "trainer"), "learning.trainer", trainer);
+    look(part(spec, "model"), "model", model);
+    look(part(part(spec, "model"), "loss"), "model.loss", loss);
+    look(part(part(spec, "model"), "optimizer"), "model.optimizer", optimizer);
+    look(part(part(spec, "preferences"), "advanced_training"), "advanced_training", advanced);
+    look(part(spec, "data"), "data", data);
+    look(part(part(spec, "data"), "common"), "data.common", row);
+    for (const char* split : { "train", "validation", "train_evaluation" })
+        for (const Json& item : part(part(spec, "data"), split))
+            look(item, std::string("data.") + split, row);
+    return { found.begin(), found.end() };
+}
+
 // How the best epoch is chosen, and how often the ESR on the training captures is measured
 inline void ReadSelection(Job& job, const Json& spec)
 {
@@ -436,7 +486,10 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     job.isStatic = payload.at("architecture") == "SlimmableContainer";
     Require(job.isStatic || payload.at("architecture") == "ParametricSlimmableContainer", "only HyperA2 and static A2");
     if (samples != Samples::None)    // bolt watch only looks: it may be a training of ParaNAM Trainer itself
+    {
         RefuseUnsupported(spec, payload);
+        job.unknown = UnknownSettings(spec);
+    }
     job.waveform = learning.value("waveform_loss", "mse");
     Json wanted = learning.value("bolt_modules", Json::object());    // for the modules ParaNAM Trainer has no names for
     if (job.waveform == "dual_file_esr_level" && !job.isStatic)    // the ESR, plus modules/rms_level
