@@ -1,18 +1,23 @@
 # SPDX-FileCopyrightText: 2026 IllusionFpv
 # SPDX-License-Identifier: GPL-3.0-only
 """The modules in place of something of Bolt. tests/modules/window_mse computes the MSE of Bolt through the hook of the loss, and
-tests/modules/same_hypernet its hypernetwork through the hook of the conditioner: every training must be the same as without them, to the last bit. Needs Vulkan (not with --cpu) and a Bolt built with that folder:
+tests/modules/same_hypernet its hypernetwork through the hook of the conditioner: every training must be the same as without them, to the last bit.
+tests/modules/echo is a filter after the network: it must find the echo that is in the capture. Needs Vulkan (not with --cpu) and a Bolt built with that folder:
 
   build.cmd BUILD tests\\modules        (or cmake -DBOLT_MODULES_DIR=tests/modules)
   python hook.py BUILD/bolt.exe [--cpu]    --cpu: on the processor"""
 
+import csv
 import json
+import math
 import os
+import random
 import sys
 import tempfile
 from pathlib import Path
 
 import regression
+from check_job import RATE, write_wav
 from regression import CASES
 
 MSE = {"loss": {"waveform": "mse", "spectral_weight": 0.0005}}
@@ -72,6 +77,88 @@ def conditioner(exe, say, cpu) -> None:
                 say(r.returncode == 3 and "another network" in r.stderr, "conditioner: not on the checkpoint of the hypernetwork", r.stdout[-300:] + r.stderr)
 
 
+def after_network(exe, say, cpu) -> None:
+    """A static capture with an echo longer than the network can see: only the filter can learn it."""
+    delay, amount, epochs = 7000, 0.5, 6
+    noise = random.Random(7)
+    x = [0.0]
+    for _ in range(2 * RATE - 1):
+        x.append(0.97 * x[-1] + 0.06 * noise.gauss(0, 1))
+    dry = [0.5 * math.tanh(3 * v) for v in x]
+    wet = [v + (amount * dry[t - delay] if t >= delay else 0) for t, v in enumerate(dry)]
+
+    def run(folder, modules, *runs, widths=("lite", "full"), half=False, device=None):
+        if not folder.exists():
+            folder.mkdir()
+            write_wav(folder / "x.wav", x)
+            write_wav(folder / "y.wav", wet)
+            job = {"format": "bolt-job", "version": 1, "model": {"type": "a2", "widths": list(widths), "head_scale": 0.02},
+                   "data": {"folder": ".", "input": "x.wav", "train": [{"file": "y.wav"}], "validation": [{"file": "y.wav", "range": [0, 1]}]    # from the start: bolt eval has silence before it
+                   },
+                   "training": {"epochs": epochs, "seed": 3, "batch": 4, "window": 2048, "half_precision": half, "network_rate": {"start": 0.01},
+                                "loss": {"waveform": "mse", "spectral_weight": 0.0005}, "modules": modules}}
+            (folder / "job.json").write_text(json.dumps(job), "utf-8")
+        kept = os.environ["PNAM_GPU"]
+        os.environ["PNAM_GPU"] = device or kept
+        for n in runs:
+            r = regression.run(exe, "train", folder, "--epochs", n, timeout=600)
+        os.environ["PNAM_GPU"] = kept
+        if r.returncode:
+            return None, {}, r.stdout[-600:] + r.stderr[-600:]
+        return json.loads((folder / "progress.json").read_text("utf-8")), json.loads((folder / "model.nam").read_text("utf-8")), r.stdout
+
+    def parts(model):    # of the Full, or of the only one
+        model = model["config"]["submodels"][-1]["model"] if "submodels" in model["config"] else model
+        return model["weights"][0] if model["architecture"] == "EchoExample" else None, model
+
+    def last(progress):
+        return progress["esr_history"][-1]["full"]
+
+    echo = {"echo": {"delay": delay}}
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        usual, _, _ = run(tmp / "usual", {}, epochs)
+        found, model, output = run(tmp / "echo", echo, epochs)
+        if not found or not usual:
+            return say(False, "filter: trained", output)
+        weight, full = parts(model)
+        say(weight is not None and 0 < weight < 2 * amount and last(found) < 0.8 * last(usual), "filter: it learns the echo", (weight, last(found), last(usual)))
+        say(full["config"]["network"]["architecture"] == "WaveNet" and full["config"]["delay"] == delay
+            and model["metadata"]["training"]["modules"] == {"echo": {"delay": delay}}, "filter: in the model", full["architecture"])
+        r = regression.run(exe, "eval", tmp / "echo" / "model.nam", tmp / "echo", "--csv", tmp / "e.csv", timeout=600)
+        rows = list(csv.DictReader((tmp / "e.csv").open(encoding="utf-8"))) if r.returncode == 0 else []
+        best = model["metadata"]["training"]["validation_esr_full"]
+        # eval measures from the first sample, the training after the context
+        say(bool(rows) and abs(float(rows[0]["esr"]) / best - 1) < 0.1, "filter: bolt eval plays it", (r.stderr, rows, best))
+        for command in ("stability", "loudness"):
+            r = regression.run(exe, command, tmp / "echo" / "model.nam", timeout=600)
+            say(r.returncode == 0, f"filter: bolt {command}", r.stdout[-300:] + r.stderr)
+        parted, other, output = run(tmp / "parts", echo, 2, epochs)
+        say(bool(parted) and parted["esr_history"] == found["esr_history"] and parts(other)[1]["config"] == full["config"], "filter: stopped and resumed", output)
+        alone, one, output = run(tmp / "full", echo, epochs, widths=["full"])
+        say(bool(alone) and one["architecture"] == "EchoExample" and abs(parts(one)[0] - weight) < 0.02, "filter: only Full", output)
+        file = tmp / "echo" / "job.json"
+        job = json.loads(file.read_text("utf-8"))
+        job["training"]["modules"] = {"echo": {"delay": delay - 1}}
+        file.write_text(json.dumps(job), "utf-8")
+        r = regression.run(exe, "train", tmp / "echo", "--epochs", epochs + 1, timeout=600)
+        say(r.returncode == 3 and "another network" in r.stderr, "filter: not on the checkpoint of another one", r.stdout[-300:] + r.stderr)
+        parametric = tmp / "parametric"
+        parametric.mkdir()
+        job = regression.pedal(parametric)
+        job["training"].update(MSE, modules=echo)
+        (parametric / "job.json").write_text(json.dumps(job), "utf-8")
+        r = regression.run(exe, "check", parametric)
+        say(r.returncode != 0 and "only for static models" in r.stdout + r.stderr, "filter: not on parametric models", r.stdout + r.stderr)
+        if cpu:
+            return
+        # After an epoch: the longer the training, the more the rounding counts
+        for name, settings in (("the processor", {"device": "cpu"}), ("16-bit", {"half": True}), ("a batch split on two", {"device": "test"})):
+            same, _, output = run(tmp / name, echo, 1, **settings)
+            say(bool(same) and abs(last(same) / found["esr_history"][0]["full"] - 1) < 0.02, f"filter: {name} trains it like the card",
+                (same and last(same), found["esr_history"][0]["full"], output[-300:]))
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
@@ -101,6 +188,7 @@ def main() -> int:
     progress, _, output = train(exe, through({"loss": dual}))
     say(progress is None and "must ask for mse" in output, "not with dual_file_esr", output[-600:])
     conditioner(exe, say, cpu)
+    after_network(exe, say, cpu)
     return failed != 0
 
 

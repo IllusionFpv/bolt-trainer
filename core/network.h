@@ -23,7 +23,7 @@ class Network
 public:
     virtual ~Network() = default;
 
-    // inputs: batch * (frames + ReceptiveField); outputs: batch * frames
+    // inputs: batch * (frames + ReceptiveField, plus the context of a filter after the network); outputs: batch * frames
     virtual void Forward(std::span<const float> weights, const float* inputs, float* outputs) = 0;
 
     // The same with windows of the training data, each given by the position of its first input sample

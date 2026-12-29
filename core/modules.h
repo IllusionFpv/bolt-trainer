@@ -57,6 +57,8 @@ inline std::vector<ModuleChoice> ReadModules(const Json& wanted, bool isStatic, 
         }
         if (isStatic && !module->forStatic)
             say(here, "only for parametric models");
+        if (!isStatic && module->makeFilter)
+            say(here, "only for static models");
         if (!values.is_object())
         {
             say(here, "must be an object");

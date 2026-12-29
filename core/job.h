@@ -20,6 +20,7 @@
 #include "job_data.h"
 #include "network.h"
 #include "conditioner.h"
+#include "filter.h"
 #include "loss.h"
 #include "modules.h"
 
@@ -392,7 +393,10 @@ inline void RefuseUnsupported(const Json& spec, const Json& payload)
     const std::set<std::string> activations = LayerActivations(spec, payload);
     refuse(activations.size() > 1 || (!activations.empty() && *activations.begin() != "LeakyReLU" && *activations.begin() != "Fasttanh"),
         "a2_activation (LeakyReLU or Fasttanh, the same in the whole job)");
-    refuse(number(options, "trainable_ir_taps", 0) != 0 || number(net, "trainable_ir_taps", 0) != 0, "trainable_ir_taps");
+    const Json wanted = learning.value("bolt_modules", Json::object());
+    const bool filtered = std::any_of(AllModules().begin(), AllModules().end(),
+        [&](const ListedModule& listed) { return listed.module->makeFilter && wanted.contains(listed.name); });
+    refuse(!filtered && (number(options, "trainable_ir_taps", 0) != 0 || number(net, "trainable_ir_taps", 0) != 0), "trainable_ir_taps");
     std::string all;
     for (const std::string& name : found)
         all += (all.empty() ? "" : ", ") + name;
@@ -422,7 +426,7 @@ using LoadProgress = std::function<void(size_t done, size_t total)>;    // calle
 inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Samples samples = Samples::All, const LoadProgress& progress = {})
 {
     const Json spec = ReadJson(jobDir / "spec.json"), tmpl = ReadJson(jobDir / "fast-cpu-template.json");
-    const Json& payload = tmpl.at("model");
+    Json payload = tmpl.at("model");
     const Json& learning = spec.at("learning");
     const Json& model = spec.at("model");
     const Json& preferences = spec.at("preferences");
@@ -480,6 +484,9 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
         job.lossFactor = 0.5;
 
     job.fastTanh = LayerActivations(spec, payload).contains("Fasttanh");
+    std::array<Vector, 2> filterWeights;
+    if (job.isStatic)
+        filterWeights = AttachFilter(job, payload);
     job.payload = payload;
     job.shapes = tmpl.value("shapes", Json::array());
     job.metadata = model.value("metadata", Json::object());
@@ -502,6 +509,7 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
             }
     }
 
+    AddFilterWeights(job, filterWeights);
     job.inputs = InputCount(payload.at("config").value("params", Json::array()));
     AttachConditioner(job);
 

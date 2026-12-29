@@ -752,6 +752,7 @@ private:
                 weights = Vector(given.begin() + at, given.begin() + at + count);
                 at += count;
             }
+        const std::array<Vector, 2> filterWeights = AttachFilter(job, model.payload);
         for (size_t side = 0; side < 2; side++)
             LoadStaticBranch(job, side, submodels.at(side).at("model").at("weights"));
         // The last 1x1 convolution feeds no other layer: its weights do not affect the output
@@ -760,11 +761,14 @@ private:
             const size_t c = A2Channels[side], end = job.branches[side].params[0].size() - c * A2Head - 1;
             job.inactive[side] = { { end - c * c - c, end } };
         }
+        AddFilterWeights(job, filterWeights);
         job.shapes = std::move(model.shapes);
         job.payload = std::move(model.payload);
         Json network = { { "type", "a2" }, { "head_scale", headScale }, { "widths", { job.active[0], job.active[1] } }, { "sample_rate", job.sampleRate } };
         if (job.fastTanh)    // the usual one is not named: the checkpoints made before this stay good
             network["activation"] = "Fasttanh";
+        if (const ModuleChoice* choice = FilterChoice(job.modules))
+            network["filter"] = { choice->name, choice->values };
         job.signature = Fingerprint(network);
     }
 
@@ -912,7 +916,7 @@ private:
         const long long length = stop - start - std::llabs((long long)row.at("delay").get<double>());
         if (training)
         {
-            const long long windows = std::max<long long>(0, length - (long long)ReceptiveField) / (long long)job.frames;
+            const long long windows = std::max<long long>(0, length - (long long)(ReceptiveField + job.filterContext)) / (long long)job.frames;
             if (windows < (long long)job.batch)
             {
                 check.Say(where, "too short: " + std::to_string(windows) + " windows, less than a batch (" + std::to_string(job.batch)
@@ -920,9 +924,9 @@ private:
                 return 0;
             }
         }
-        else if (length <= (long long)ReceptiveField)
+        else if (length <= (long long)(ReceptiveField + job.filterContext))
         {
-            check.Say(where, "shorter than the receptive field (" + std::to_string(ReceptiveField) + " samples)");
+            check.Say(where, "shorter than the receptive field (" + std::to_string(ReceptiveField + job.filterContext) + " samples)");
             return 0;
         }
         if (training && !read)
@@ -935,7 +939,7 @@ private:
             job.train.push_back(std::move(capture));
             return 0;
         }
-        const bool sounds = std::any_of(capture.target.begin() + ReceptiveField, capture.target.end(), [](float v) { return v != 0; });
+        const bool sounds = std::any_of(capture.target.begin() + ReceptiveField + job.filterContext, capture.target.end(), [](float v) { return v != 0; });
         job.validation.push_back(std::move(capture));
         return sounds ? 1 : 0;
     }

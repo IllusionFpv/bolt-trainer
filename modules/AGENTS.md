@@ -109,6 +109,30 @@ What to know:
   themselves; a Bolt built without it refuses the model.
 - **The test** (`test.cpp`) compares `Backward()` with the derivative of a sum of the weights, in double, and checks `Export()`.
 
+## A filter after the network: `FilterModule`
+
+It turns the output of the network into the output of the model, with weights trained together with the network. Interface:
+[filter_module.h](filter_module.h). Example: [tests/modules/echo](../tests/modules/echo), one weight. Only for static models, one for each job.
+
+`Declared` has `forStatic` true, null for `makeLoss` and `makeConditioner`, then the `architecture` of its models and the function that makes it:
+
+```cpp
+inline const Module Declared = { "trainable IR", "one line", true, {}, nullptr, false, nullptr, "Sequential",
+    [](std::span<const double> values, const nlohmann::json& model) -> std::unique_ptr<FilterModule> { ... } };
+```
+
+- **The job must ask for it** in `learning.bolt_modules`, `{"NAME": {}}`. Its template has the models of Lite and Full with the filter; `Split()`
+  takes each one apart and `Join()` puts it back together. In a job of Bolt the model is only the network: `Split()` gives the weights to start from.
+- **`Weights()` and `Context()` never change**, and are the same for Lite and Full; the values are of each one.
+- **`Context()`** is how many samples it looks back. The windows of the training become longer by these, so the first validated sample too is later.
+- **On the card** it needs a kernel, and `RecordBackward()` must write **all** of `inputGradient` (`frames` + `Context()` samples) and of `weightsGradient`,
+  summed over the windows. The audio is always 32-bit, also in a 16-bit training.
+- **On the processor** the same for one window, more threads together.
+- **Its weights follow the learning rate of the network** and its decay, and go after those of the network in the checkpoint.
+- **The network must be a `WaveNet`** (the A2): Bolt computes only that.
+- **The test** (`test.cpp`) compares `Backward()` with the derivative and `Join()` with `Split()`; `tests/hook.py` shows how to compare the card
+  with the processor.
+
 Files of a module:
 
 | File | What |
@@ -124,7 +148,7 @@ For a module inside Bolt, also: a row in `modules/README.md` and `modules/OPTION
 
 ## Other kinds of module
 
-There is no interface yet for a filter after the network: what it needs is in [HOOKS.md](HOOKS.md). Do not write one inside a module before its hook is there.
+What each function of ParaNAM Trainer needs is in [HOOKS.md](HOOKS.md). If something has no interface there, do not write one inside a module: it goes in Bolt first.
 
 ## Checking
 

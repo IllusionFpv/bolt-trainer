@@ -1,0 +1,64 @@
+#version 460
+
+// SPDX-FileCopyrightText: 2026 IllusionFpv
+// SPDX-License-Identifier: GPL-3.0-only
+
+// y[t] = x[t + delay] + weight * x[t] and its gradients. x has delay samples more than y.
+
+#include "common.glsl"
+
+layout(constant_id = 0) const uint OP = 0;	// 0: y from x; 1: the gradient of x from that of y; 2: that of the weight
+
+layout(push_constant) uniform Push
+{
+	uint x;
+	uint xStride;
+	uint y;
+	uint yStride;
+	uint weight;
+	uint gradient;	// of the weight
+	uint frames;
+	uint delay;
+	uint windows;
+} p;
+
+shared float partial[LOCAL_SIZE];
+
+void main()
+{
+	const uint t = gl_GlobalInvocationID.x;
+	const uint x = p.x + gl_WorkGroupID.y * p.xStride;
+	const uint y = p.y + gl_WorkGroupID.y * p.yStride;
+
+	if (OP == 0)
+	{
+		if (t < p.frames)
+			arena[y + t] = arena[x + t + p.delay] + arena[p.weight] * arena[x + t];
+	}
+	else if (OP == 1)
+	{
+		if (t < p.frames + p.delay)
+			arena[x + t] = (t >= p.delay ? arena[y + t - p.delay] : 0.0) + (t < p.frames ? arena[p.weight] * arena[y + t] : 0.0);
+	}
+	else	// one workgroup for the whole batch
+	{
+		const uint lane = gl_LocalInvocationIndex;
+		float sum = 0.0;
+
+		for (uint i = lane; i < p.windows * p.frames; i += LOCAL_SIZE)
+			sum += arena[p.x + i / p.frames * p.xStride + i % p.frames] * arena[p.y + i / p.frames * p.yStride + i % p.frames];
+
+		partial[lane] = sum;
+		barrier();
+
+		for (uint stride = LOCAL_SIZE / 2; stride > 0; stride >>= 1)
+		{
+			if (lane < stride)
+				partial[lane] += partial[lane + stride];
+			barrier();
+		}
+
+		if (lane == 0)
+			arena[p.gradient] = partial[0];
+	}
+}

@@ -10,7 +10,7 @@ Read from ParaNAM Trainer 0.11.0 (`38ee358`).
 |---|---|---|---|
 | 1 | A term added to the loss: [loss_module.h](loss_module.h) | RMS level loss (`dual_file_esr_level`) | done |
 | 2 | A loss in place of the waveform loss | `segment_esr` | done; the module is to be written |
-| 3 | A filter after the network | `trainable_ir_taps` | to do |
+| 3 | A filter after the network: [filter_module.h](filter_module.h) | `trainable_ir_taps` | done; the module is to be written |
 | 4 | Another conditioner in place of the hypernetwork: [conditioner_module.h](conditioner_module.h) | `FiLMA2 Neural`, `FiLMA2 Linear` | done; the module is to be written |
 
 Every hook follows the rules of [README.md](README.md): with no module attached, same results to the last bit, same speed.
@@ -22,14 +22,14 @@ What Segment ESR needs is there: a factor for each window, the target in the ker
 
 ### 3. A filter after the network
 
-A causal FIR of up to 8192 taps, the first fixed to 1, the others trained. Needed:
+How it works: [AGENTS.md](AGENTS.md), "A filter after the network". Example: [tests/modules/echo](../tests/modules/echo).
+What the trainable IR needs is there. The definition to follow is `paranam/trainable_ir.py`:
 
-- a module with weights of its own, for each of Lite and Full: initial values, learning rate, place in Adam and in `checkpoint.bin`;
-- forward and backward between the network and the loss, also in the validation and in the measure of the loudness;
-- a longer receptive field. In Bolt it is a constant (`ReceptiveField`, 6346), used for windows, data and validation;
-- its part of the exported model (a `Linear` after the network), and `bolt eval`, `stability` and `loudness` that can play it.
-
-ParaNAM Trainer never uses it on parametric models.
+- a causal FIR of 2 to 8192 taps, the first fixed to 1: `Weights()` and `Context()` are both the taps minus one, and all start from 0;
+- the kernel is already in cpugrad: `trainable_fir.comp`, with `OP` 0 forward, 1 gradient of the input, 2 gradient of the taps;
+- on the processor a long IR wants an FFT, as `_FFTIR` does;
+- `architecture` is `Sequential`: the `WaveNet`, then a `Linear` whose weights are the 1 and the taps. The length is in the model, so the module
+  needs no options.
 
 ### 4. Another conditioner
 

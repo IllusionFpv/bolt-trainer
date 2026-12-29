@@ -99,7 +99,7 @@ public:
         data.Add(job.train, seen);
         data.Add(job.validation, seen);
         data.Add(job.trainCheck, seen, false);
-        data.values.resize(data.values.size() + job.frames + ReceptiveField);    // tail for the last windows
+        data.values.resize(data.values.size() + job.frames + Context());    // tail for the last windows
 
         if (!gpu)
         {
@@ -110,6 +110,7 @@ public:
             cpu->SetSpectralFloor(job.spectralFloor);
             cpu->SetWaveform(!WaveformModule(job));
             cpu->SetFastTanh(job.fastTanh);
+            cpu->SetFilter(job.filter.get());
             AddLosses(*cpu);
             if (!quiet)
                 std::printf("Training on the processor, %zu threads\n", cpu->Threads());
@@ -134,9 +135,9 @@ public:
         if (!quiet && (!job.active[0] || !job.active[1]))
             std::printf("Training only %s\n", job.active[1] ? "Full" : "Lite");
         // Lite and Full together, if the GPU can keep them in one buffer; otherwise, or alone, each one on its own
-        if (job.active[0] && job.active[1] && !second && GpuPair<3, 8>::Fits(device, job.batch, job.frames))
+        if (job.active[0] && job.active[1] && !second && GpuPair<3, 8>::Fits(device, job.batch, job.frames, job.filter.get()))
         {
-            both = std::make_unique<GpuPair<3, 8>>(device, job.batch, job.frames, job.headScale[0], job.headScale[1], job.half, job.fastTanh);
+            both = std::make_unique<GpuPair<3, 8>>(device, job.batch, job.frames, job.headScale[0], job.headScale[1], job.half, job.fastTanh, job.filter.get());
             SetLoss(both->GetFirst());
             SetLoss(both->GetSecond());
             AddLosses(*both);
@@ -145,14 +146,14 @@ public:
         }
         if (job.active[0])
         {
-            lite = std::make_unique<GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half, nullptr, job.fastTanh);
+            lite = std::make_unique<GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half, nullptr, job.fastTanh, job.filter.get());
             SetLoss(*lite);
             AddLosses(*lite);
             lite->SetData(data.values.data(), data.values.size());
         }
         if (job.active[1])
         {
-            full = std::make_unique<GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half, nullptr, job.fastTanh);
+            full = std::make_unique<GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half, nullptr, job.fastTanh, job.filter.get());
             SetLoss(*full);
             AddLosses(*full);
             full->SetData(data.values.data(), data.values.size());
@@ -162,7 +163,7 @@ public:
             auto part = [&](auto& pair, gpugrad::GpuDevice& on, float headScale)
                 {
                     using A2 = typename std::decay_t<decltype(pair)>::element_type;
-                    pair = std::make_unique<A2>(on, job.batch / 2, job.frames, headScale, job.half, nullptr, job.fastTanh);
+                    pair = std::make_unique<A2>(on, job.batch / 2, job.frames, headScale, job.half, nullptr, job.fastTanh, job.filter.get());
                     SetLoss(*pair);
                     AddLosses(*pair);
                     pair->SetData(data.values.data(), data.values.size());
@@ -181,6 +182,9 @@ public:
         }
     }
 
+    // The samples of the input before the first one of the output
+    size_t Context() const { return ReceptiveField + job.filterContext; }
+
     // One update on a batch of windows from a single capture. gradients, if given, receives those of the parameters.
     void Step(const Window* windows, Vector* gradients = nullptr, bool apply = true)
     {
@@ -190,13 +194,13 @@ public:
         for (size_t w = 0; w < job.batch; w++)
             starts[w] = data.inputs[c] + windows[w].position;
         // target = input + shift (32-bit arithmetic, as in the shaders)
-        const uint32_t shift = data.targets[c] - data.inputs[c] + (uint32_t)ReceptiveField;
+        const uint32_t shift = data.targets[c] - data.inputs[c] + (uint32_t)Context();
 
         if (!losses.empty())
         {
             targets.resize(job.batch);
             for (size_t w = 0; w < job.batch; w++)
-                targets[w] = capture.target.data() + windows[w].position + ReceptiveField;
+                targets[w] = capture.target.data() + windows[w].position + Context();
             for (size_t m = 0; m < losses.size(); m++)
                 losses[m]->Prepare({ targets, job.frames, capture.synthetic, capture.mseScale, job.muteWeight.value_or(1), medianPower }, lossTables[m]);
         }
@@ -355,9 +359,9 @@ public:
         for (size_t v = 0; v < captures.size(); v++)
         {
             const Capture& capture = captures[v];
-            const size_t c = offset + v, length = capture.target.size() - ReceptiveField;
+            const size_t c = offset + v, length = capture.target.size() - Context();
             double energy = 0;
-            for (size_t i = ReceptiveField; i < capture.target.size(); i++)
+            for (size_t i = Context(); i < capture.target.size(); i++)
                 energy += (double)capture.target[i] * capture.target[i];
             if (energy == 0)
                 continue;
@@ -381,7 +385,7 @@ public:
 
                     for (size_t i = 0; i < job.batch * job.frames && first + i < length; i++)
                     {
-                        const double d = (double)outputs[i] - capture.target[ReceptiveField + first + i];
+                        const double d = (double)outputs[i] - capture.target[Context() + first + i];
                         error += d * d;
                     }
                 }
@@ -394,7 +398,7 @@ public:
     // Output of a branch at the given controls for any input
     Vector Render(size_t side, const Vector& weights, const Vector& x)
     {
-        const size_t rf = ReceptiveField, window = job.frames + rf;
+        const size_t rf = Context(), window = job.frames + rf;
         Vector padded(rf + x.size() + job.batch * job.frames, 0.0f), inputs(job.batch * window), outputs(job.batch * job.frames), result(x.size());
         std::copy(x.begin(), x.end(), padded.begin() + rf);
 

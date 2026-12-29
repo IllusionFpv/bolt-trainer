@@ -18,6 +18,7 @@
 #include "GpuGraph.h"
 #include "GpuMrStft.h"
 
+#include "filter_module.h"
 #include "loss_module.h"
 #include "a2.h"
 #include "network.h"
@@ -43,13 +44,16 @@ public:
     using Table = std::vector<float>;
 
     // batch windows of frames output samples (the input of each one has ReceptiveField extra samples). shared: the memory of a
-    // GpuPair, together with the other network
+    // GpuPair, together with the other network. filter: a module after the network, with its weights after the others; it must live as long as this
     GpuA2(gpugrad::GpuDevice& device, size_t batch, size_t frames, float headScale, bool half = false,
-        std::shared_ptr<gpugrad::GpuTrainingContext> shared = nullptr, bool fastTanh = false) :
+        std::shared_ptr<gpugrad::GpuTrainingContext> shared = nullptr, bool fastTanh = false,
+        const modules::FilterModule* filter = nullptr) :
         batch(batch),
         frames(frames),
-        count(WeightCount()),
-        owner(shared ? shared : std::make_shared<gpugrad::GpuTrainingContext>(device, batch, ParameterFloats(), ArenaFloats(batch, frames + ReceptiveField))),
+        count(WeightCount() + FilterWeights(filter)),
+        filter(filter),
+        networkFrames(frames + (filter ? filter->Context() : 0)),
+        owner(shared ? shared : std::make_shared<gpugrad::GpuTrainingContext>(device, batch, ParameterFloats(filter), ArenaFloats(batch, frames, filter))),
         context(*owner),
         firstBlock(context.GetGradientBlocks().size()),
         model(Activation(fastTanh))
@@ -58,16 +62,27 @@ public:
         context.SetHalfMemory(half);    // 16-bit activations and layer gradients
         context.SetUniformWeights(UniformWeights(device));
         model.SetTrainingContext(&context);
+        if (filter)
+        {
+            filterWeights = context.AllocateParameters(filter->Weights());
+            filterGradient = context.AllocateParameters(filter->Weights());
+            context.AddWeightGradient(filterWeights, filterGradient);
+        }
         endBlock = context.GetGradientBlocks().size();
 
         if (model.GetReceptiveField() != ReceptiveField)
             throw std::runtime_error("unexpected receptive field");
 
         gpugrad::GpuArena& arena = context.GetBufferArena();
-        arena.GetBuffer(input, frames + ReceptiveField);
+        arena.GetBuffer(input, networkFrames + ReceptiveField);
         arena.GetBuffer(output, frames);
         arena.GetBuffer(dOutput, frames);
-        arena.GetBuffer(dInput, frames + ReceptiveField);
+        arena.GetBuffer(dInput, networkFrames + ReceptiveField);
+        if (filter)
+        {
+            arena.GetBuffer(raw, networkFrames);
+            arena.GetBuffer(dRaw, networkFrames);
+        }
 
         offsets.resize(batch);
         offsetsTable = arena.Allocate(batch);
@@ -83,14 +98,15 @@ public:
     size_t NumWeights() const { return count; }
 
     // The memory one network needs, in floats
-    static size_t ParameterFloats() { return 2 * WeightCount() + 4096; }
+    static size_t ParameterFloats(const modules::FilterModule* filter = nullptr) { return 2 * (WeightCount() + FilterWeights(filter)) + 4096; }
 
     // Like MakeA2GpuTrainer in nam-cpu-trainer, plus our own buffers and the partial gradients of the weights
-    static size_t ArenaFloats(size_t batch, size_t windowSamples)
+    static size_t ArenaFloats(size_t batch, size_t frames, const modules::FilterModule* filter = nullptr)
     {
-        const size_t perWindow = ((3 * 23) + 8) * Channels * (windowSamples + 16) + 4 * (windowSamples + 16);
+        const size_t windowSamples = frames + ReceptiveField + (filter ? filter->Context() : 0);
+        const size_t perWindow = ((3 * 23) + 8) * Channels * (windowSamples + 16) + (filter ? 6 : 4) * (windowSamples + 16);
         return perWindow * batch + gpugrad::MaxWeightGradientFloats(batch, windowSamples, WeightCount())
-            + gpugrad::GpuMrStftLoss::ArenaFloats(batch, windowSamples - ReceptiveField, true);
+            + gpugrad::GpuMrStftLoss::ArenaFloats(batch, frames, true);
     }
 
     // inputs: batch * (frames + ReceptiveField); outputs: batch * frames
@@ -102,8 +118,7 @@ public:
         context.SelectRecording(0);
 
         context.Begin();
-        output.SetZero();
-        model.Forward(input, output);
+        RecordNetwork();
         context.Submit();
 
         context.Download(output, outputs);
@@ -116,7 +131,7 @@ public:
         context.Upload(dOutput, outputGradient);
 
         context.Begin();
-        model.Backward(input, dOutput, dInput);
+        RecordBackward();
         context.RecordDownloadParameters();
         context.Submit();
 
@@ -262,7 +277,7 @@ public:
         context.Begin();
         SetTerm(current.weight);
         mrStft->RecordRest(dOutput, 1.0 / (double)total, total);
-        model.Backward(input, dOutput, dInput);
+        RecordBackward();
         context.RecordDownloadParameters();
         context.SubmitStart();
     }
@@ -315,7 +330,7 @@ private:
         RecordWaveform(key.shift, key.scale, key.emph, key.pre);
         RecordLosses(key.shift);
         RecordSpectral(key.weight, key.shift);
-        model.Backward(input, dOutput, dInput);
+        RecordBackward();
     }
 
     // MSE (or ESR) averaged over the whole batch
@@ -406,12 +421,32 @@ private:
     {
         context.RecordUpload(offsetsTable, offsets.data(), offsets.size());
 
-        struct { uint32_t offsets, dstOffset, dstStride, numCols; } gather = { offsetsTable, input.GetOffset(), input.GetWindowStride(), (uint32_t)(frames + ReceptiveField) };
-        context.Dispatch("gather_windows_reference", {}, gather, gpugrad::NumGroups(frames + ReceptiveField), (uint32_t)batch);
+        struct { uint32_t offsets, dstOffset, dstStride, numCols; } gather = { offsetsTable, input.GetOffset(), input.GetWindowStride(), (uint32_t)(networkFrames + ReceptiveField) };
+        context.Dispatch("gather_windows_reference", {}, gather, gpugrad::NumGroups(networkFrames + ReceptiveField), (uint32_t)batch);
 
-        output.SetZero();
-        model.Forward(input, output);
+        RecordNetwork();
     }
+
+    // From input to output
+    void RecordNetwork()
+    {
+        gpugrad::GpuSpan<1>& out = filter ? raw : output;
+        out.SetZero();
+        model.Forward(input, out);
+        if (filter)
+            filter->RecordForward(context, Places());
+    }
+
+    // From dOutput to the gradients
+    void RecordBackward()
+    {
+        if (filter)
+            filter->RecordBackward(context, Places());
+        model.Backward(input, filter ? dRaw : dOutput, dInput);
+    }
+
+    modules::FilterPlaces Places() const { return { filterWeights.offset, filterGradient.offset, raw, dRaw, output, dOutput, frames, batch }; }
+    static size_t FilterWeights(const modules::FilterModule* filter) { return filter ? filter->Weights() : 0; }
 
     void RecordSpectral(double weight, uint32_t targetShift)
     {
@@ -435,6 +470,8 @@ private:
 
         auto it = indices.begin();
         model.SetWeights(it);
+        if (filter)
+            std::copy(it, indices.end(), filterWeights.host);
 
         for (const gpugrad::GradientBlock& block : Blocks())
             for (size_t i = 0; i < block.weights.count; i++)
@@ -472,6 +509,10 @@ private:
     }
 
     size_t batch, frames, count;
+    const modules::FilterModule* filter;
+    size_t networkFrames;    // of the output of the network: more than frames if the filter looks back
+    gpugrad::GpuParameters filterWeights, filterGradient;
+    gpugrad::GpuSpan<1> raw, dRaw;    // between the network and the filter
     Model model;
     std::shared_ptr<gpugrad::GpuTrainingContext> owner;
     gpugrad::GpuTrainingContext& context;
@@ -490,17 +531,18 @@ class GpuPair
 {
 public:
     // Does it all fit in one buffer of this device?
-    static bool Fits(const gpugrad::GpuDevice& device, size_t batch, size_t frames)
+    static bool Fits(const gpugrad::GpuDevice& device, size_t batch, size_t frames, const modules::FilterModule* filter = nullptr)
     {
         // a block of parameters starts on 4 floats or where a uniform buffer can start
         const size_t alignment = std::max<size_t>(4, device.GetUniformOffsetAlignment() / sizeof(float));
-        return (Parameters() * alignment + 16 + Arena(batch, frames)) * sizeof(float) <= device.GetMaxBufferBytes();
+        return (Parameters(filter) * alignment + 16 + Arena(batch, frames, filter)) * sizeof(float) <= device.GetMaxBufferBytes();
     }
 
-    GpuPair(gpugrad::GpuDevice& device, size_t batch, size_t frames, float firstHeadScale, float secondHeadScale, bool half, bool fastTanh = false) :
-        context(std::make_shared<gpugrad::GpuTrainingContext>(device, batch, Parameters(), Arena(batch, frames))),
-        first(std::make_unique<GpuA2<First>>(device, batch, frames, firstHeadScale, half, context, fastTanh)),
-        second(std::make_unique<GpuA2<Second>>(device, batch, frames, secondHeadScale, half, context, fastTanh))
+    GpuPair(gpugrad::GpuDevice& device, size_t batch, size_t frames, float firstHeadScale, float secondHeadScale, bool half, bool fastTanh = false,
+        const modules::FilterModule* filter = nullptr) :
+        context(std::make_shared<gpugrad::GpuTrainingContext>(device, batch, Parameters(filter), Arena(batch, frames, filter))),
+        first(std::make_unique<GpuA2<First>>(device, batch, frames, firstHeadScale, half, context, fastTanh, filter)),
+        second(std::make_unique<GpuA2<Second>>(device, batch, frames, secondHeadScale, half, context, fastTanh, filter))
     {
     }
 
@@ -579,10 +621,10 @@ public:
     StepTimes times;
 
 private:
-    static size_t Parameters() { return GpuA2<First>::ParameterFloats() + GpuA2<Second>::ParameterFloats(); }
-    static size_t Arena(size_t batch, size_t frames)
+    static size_t Parameters(const modules::FilterModule* filter) { return GpuA2<First>::ParameterFloats(filter) + GpuA2<Second>::ParameterFloats(filter); }
+    static size_t Arena(size_t batch, size_t frames, const modules::FilterModule* filter)
     {
-        return GpuA2<First>::ArenaFloats(batch, frames + ReceptiveField) + GpuA2<Second>::ArenaFloats(batch, frames + ReceptiveField);
+        return GpuA2<First>::ArenaFloats(batch, frames, filter) + GpuA2<Second>::ArenaFloats(batch, frames, filter);
     }
 
     std::vector<StepKey> keys;

@@ -64,10 +64,10 @@ jobs:
       - name: Build, with a folder of modules from outside
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBOLT_MODULES_DIR="$PWD/tests/modules"
-          cmake --build build --target bolt cpu_step rms_level_test --parallel
+          cmake --build build --target bolt cpu_step rms_level_test echo_test --parallel
       - name: The processor against the GPU, and the modules
-        run: build/cpu_step && build/rms_level_test
-      - name: A module in place of the waveform loss
+        run: build/cpu_step && build/rms_level_test && build/echo_test
+      - name: The hooks of the modules
         run: setarch -R python3 tests/hook.py build/bolt && python3 tests/hook.py build/bolt --cpu
       - name: The trainings of check_job on the processor
         run: PNAM_GPU=cpu python3 tests/check_job.py build/bolt --train

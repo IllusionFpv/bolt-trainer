@@ -28,20 +28,22 @@ inline const ModuleChoice* ConditionerChoice(const std::vector<ModuleChoice>& mo
 }
 
 // The module that plays the networks of this architecture, with the options written in the model if they are there
-inline std::optional<ModuleChoice> ConditionerFor(const std::string& architecture, const Json& payload)
+inline std::optional<ModuleChoice> ModuleFor(const std::string& architecture, const Json& payload, bool filter)
 {
     for (const ListedModule& listed : AllModules())
     {
-        if (!listed.module->makeConditioner || !listed.module->architecture || architecture != listed.module->architecture)
+        if (!(filter ? listed.module->makeFilter != nullptr : listed.module->makeConditioner != nullptr) || !listed.module->architecture || architecture != listed.module->architecture)
             continue;
         const Json metadata = payload.value("metadata", Json::object());
         const Json training = metadata.is_object() ? metadata.value("training", Json::object()) : Json::object();
         const Json written = training.is_object() ? training.value("modules", Json::object()) : Json::object();
-        return ReadModules({ { listed.name, written.value(listed.name, Json::object()) } }, false, "modules",
+        return ReadModules({ { listed.name, written.value(listed.name, Json::object()) } }, filter, "modules",
             [](const std::string& where, const std::string& what) { Require(false, where + ": " + what); }).at(0);
     }
     return {};
 }
+inline std::optional<ModuleChoice> ConditionerFor(const std::string& architecture, const Json& payload) { return ModuleFor(architecture, payload, false); }
+inline std::optional<ModuleChoice> FilterFor(const std::string& architecture, const Json& payload) { return ModuleFor(architecture, payload, true); }
 
 // A part of a model with more networks
 inline modules::ConditionerWidth WidthOf(const Json& sub, const Json& weights)

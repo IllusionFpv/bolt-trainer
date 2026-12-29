@@ -837,10 +837,12 @@ def making(exe) -> Tests:
         test("help modules --json: the same list", listed.get("version") == 1 and [(f"modules.{m['name']}.{o['name']}", o["min"], o["max"], o["default"])
              for m in listed["modules"] for o in m["options"]] == [(name, *map(float, numbers)) for name, *numbers in rows], j.stdout + j.stderr)
         instead = re.findall(r"^(\w+): .*\(in place of the waveform loss\)", r.stdout, re.M)    # these need a job with the MSE
+        after = [m["name"] for m in listed["modules"] if m["after_network"]]    # and these a static one
         for name, low, high, default in rows:
             mse = ("--set", "loss.waveform=mse") if name.split(".")[1] in instead else ()
-            good = [new(plain, "--force", *mse, "--set", f"{name}={v}")[0] for v in (low, high, default)]
-            bad = [new(plain, "--force", *mse, "--set", f"{name}={v}")[0] for v in (float(low) - 1, float(high) + 1)]
+            pedal = one if name.split(".")[1] in after else plain
+            good = [new(pedal, "--force", *mse, "--set", f"{name}={v}")[0] for v in (low, high, default)]
+            bad = [new(pedal, "--force", *mse, "--set", f"{name}={v}")[0] for v in (float(low) - 1, float(high) + 1)]
             test(f"help modules: limits of {name}", all(q.returncode == 0 for q in good) and all(q.returncode == 3 and f"{name}: must be" in q.stderr for q in bad),
                  [q.stderr for q in good + bad])
         test("help", run(exe, "help").returncode == 0 and run(exe, "help", "what").returncode == 2 and run(exe, "help", "modules", "--jason").returncode == 2)

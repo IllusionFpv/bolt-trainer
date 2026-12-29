@@ -277,12 +277,20 @@ inline std::string BuildNam(const Job& job, const Best (&best)[2], const Json& m
         if (!job.active[side])
             continue;
         Json& model = payload["config"]["submodels"][side]["model"];
-        Vector weights = best[side].chunk;
+        Vector weights = best[side].chunk, filterWeights;
+        if (job.filter)
+        {
+            const auto end = weights.end() - 1, begin = end - job.filter->Weights();    // before the head scale
+            filterWeights.assign(begin, end);
+            weights.erase(begin, end);
+        }
         weights.back() = (float)(weights.back() / job.normalization);
         Json& list = model["weights"] = Json::array();
         for (float value : weights)
             list.push_back(Compact(value));
         model["config"]["head_scale"] = Compact(weights.back());
+        if (job.filter)
+            model = Json(job.filter->Join(model, filterWeights));
         if (!model["metadata"].is_object())
             model["metadata"] = Json::object();
         model["metadata"]["date"] = date;
@@ -294,6 +302,8 @@ inline std::string BuildNam(const Job& job, const Best (&best)[2], const Json& m
     Json& training = metadata["training"] = { { "optimizer", job.adamW ? "AdamW" : "Adam" }, { "waveform_loss", "mse" },
         { "mrstft_weight", job.mrstftWeight }, { "validation_reference", name },
         { "validation_esr", best[main].esr }, { "epoch", best[main].epoch }, { "checkpoint_method", "validation" } };
+    if (!job.modules.empty())
+        training["modules"] = ModulesJson(job);
     training.update(maker);
     for (size_t side = 0; side < 2; side++)
         if (job.active[side])

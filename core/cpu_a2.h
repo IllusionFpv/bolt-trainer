@@ -34,6 +34,7 @@
 #include "WorkerPool.h"
 
 #include "a2.h"
+#include "filter_module.h"
 #include "loss_module.h"
 #include "network.h"
 
@@ -265,6 +266,42 @@ private:
     std::vector<float> values;
 };
 
+// With a module after the network
+class CpuCopyFiltered final : public CpuCopy
+{
+public:
+    // network: with filter.Context() frames more
+    CpuCopyFiltered(std::unique_ptr<CpuCopy> network, const modules::FilterModule& filter, size_t frames) :
+        network(std::move(network)), filter(filter), frames(frames), output(frames), dOutput(frames) {}
+
+    const float* Forward(std::span<const float> weights, const float* input) override
+    {
+        const size_t own = weights.size() - filter.Weights();
+        last.assign(weights.begin() + own, weights.end());
+        raw = network->Forward(weights.first(own), input);
+        filter.Forward(last, raw, output.data(), frames);
+        return output.data();
+    }
+
+    float* OutputGradient() override { return dOutput.data(); }
+
+    const std::vector<float>& Backward() override
+    {
+        std::vector<float> dLast(last.size());
+        filter.Backward(last, raw, dOutput.data(), network->OutputGradient(), dLast, frames);
+        gradient = network->Backward();
+        gradient.insert(gradient.end(), dLast.begin(), dLast.end());
+        return gradient;
+    }
+
+private:
+    std::unique_ptr<CpuCopy> network;
+    const modules::FilterModule& filter;
+    size_t frames;
+    const float* raw = nullptr;    // the output of the network
+    std::vector<float> output, dOutput, last, gradient;
+};
+
 // Lite, Full or both, trained together
 class CpuNetworks
 {
@@ -286,6 +323,7 @@ public:
     void SetSpectralFloor(double level) { spectralFloor = level; }
     void SetWaveform(bool on) { waveform = on; }
     void SetFastTanh(bool on) { fastTanh = on; }
+    void SetFilter(const modules::FilterModule* module) { filter = module; }    // it must live as long as this
 
     // Another term of the loss, after the waveform. The module must live as long as this
     void AddLoss(const modules::LossModule& module) { losses.push_back(&module); }
@@ -350,6 +388,9 @@ public:
     StepTimes times;
 
 private:
+    size_t FilterContext() const { return filter ? filter->Context() : 0; }
+    const modules::FilterModule* filter = nullptr;
+
     struct Side final : Network
     {
         struct Squares { double values[CpuMrStft::Norms]; };
@@ -361,8 +402,13 @@ private:
         const float* Run(size_t w, std::span<const float> weights, const float* input)
         {
             if (!copies[w])
-                index ? (void)(copies[w] = std::make_unique<CpuCopyA2<8>>(owner.frames, headScale, owner.fastTanh))
-                      : (void)(copies[w] = std::make_unique<CpuCopyA2<3>>(owner.frames, headScale, owner.fastTanh));
+            {
+                const size_t frames = owner.frames + owner.FilterContext();
+                index ? (void)(copies[w] = std::make_unique<CpuCopyA2<8>>(frames, headScale, owner.fastTanh))
+                      : (void)(copies[w] = std::make_unique<CpuCopyA2<3>>(frames, headScale, owner.fastTanh));
+                if (owner.filter)
+                    copies[w] = std::make_unique<CpuCopyFiltered>(std::move(copies[w]), *owner.filter, owner.frames);
+            }
             return copies[w]->Forward(weights, input);
         }
 
@@ -383,7 +429,7 @@ private:
         void Forward(std::span<const float> weights, const float* inputs, float* outputs) override
         {
             owner.Each(owner.batch, [&](size_t w)
-                { std::copy_n(Run(w, weights, inputs + w * (owner.frames + ReceptiveField)), owner.frames, outputs + w * owner.frames); });
+                { std::copy_n(Run(w, weights, inputs + w * (owner.frames + owner.FilterContext() + ReceptiveField)), owner.frames, outputs + w * owner.frames); });
         }
 
         void Predict(std::span<const float> weights, const size_t* starts, float* outputs) override

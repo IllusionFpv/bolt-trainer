@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "conditioner_module.h"
+#include "filter_module.h"
 #include "loss_module.h"
 
 namespace pnam::modules
@@ -35,5 +36,8 @@ struct Module
     // In place of the hypernetwork: one for each job. An exception = it cannot do this model. Null: no conditioner
     std::unique_ptr<ConditionerModule> (*makeConditioner)(std::span<const double> values, const ConditionerSource& source) = nullptr;
     const char* architecture = nullptr;    // that its networks have in the .pnam: bolt eval calls the module when it finds it
+    // After the network: one for each job, only for static models (forStatic true). model: that of the Full, with the filter or without. An
+    // exception = it cannot do this model. Null: no filter
+    std::unique_ptr<FilterModule> (*makeFilter)(std::span<const double> values, const nlohmann::json& model) = nullptr;
 };
 }

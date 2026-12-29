@@ -292,7 +292,7 @@ public:
             {
                 const size_t size = job.train[c].input.size();
                 std::vector<Window> windows;
-                for (size_t at = 0; at + pnam::ReceptiveField + job.frames <= size; at += job.frames)
+                for (size_t at = 0; at + pnam::ReceptiveField + job.filterContext + job.frames <= size; at += job.frames)
                     windows.push_back({ c, at });
                 std::shuffle(windows.begin(), windows.end(), rand);
                 for (size_t first = 0; first + job.batch <= windows.size(); first += job.batch)
@@ -755,7 +755,8 @@ int ModulesHelp(bool json)
                     { "unit", option.unit }, { "about", option.about } });
             all.push_back({ { "name", listed.name }, { "title", listed.module->title }, { "about", listed.module->about },
                 { "static", listed.module->forStatic }, { "replaces_waveform", listed.module->replacesWaveform },
-                { "replaces_hypernetwork", listed.module->makeConditioner != nullptr }, { "options", options } });
+                { "replaces_hypernetwork", listed.module->makeConditioner != nullptr },
+                { "after_network", listed.module->makeFilter != nullptr }, { "options", options } });
         }
         std::printf("%s\n", pnam::Json({ { "version", 1 }, { "modules", all } }).dump().c_str());
         return 0;
@@ -765,7 +766,8 @@ int ModulesHelp(bool json)
     for (const pnam::ListedModule& listed : pnam::AllModules())
     {
         std::printf("\n%s: %s, %s%s%s\n", listed.name, listed.module->title, listed.module->about,
-            listed.module->replacesWaveform ? " (in place of the waveform loss)" : listed.module->makeConditioner ? " (in place of the hypernetwork)" : "", listed.module->forStatic ? "" : " (only for parametric models)");
+            listed.module->replacesWaveform ? " (in place of the waveform loss)" : listed.module->makeConditioner ? " (in place of the hypernetwork)"
+                : listed.module->makeFilter ? " (after the network)" : "", listed.module->forStatic ? "" : " (only for parametric models)");
         for (const pnam::modules::Option& option : listed.module->options)
             std::printf("  %-34s  %-22s  default %-8s  %s\n", std::format("modules.{}.{}", listed.name, option.name).c_str(),
                 std::format("{:g} to {:g}{}{}", option.low, option.high, *option.unit ? " " : "", option.unit).c_str(),

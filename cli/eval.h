@@ -36,6 +36,7 @@ struct EvalNetwork
     bool fastTanh = false;
     size_t inputs = 0;    // numbers that come from the controls
     std::shared_ptr<const modules::ConditionerModule> conditioner;    // in place of the branch
+    std::shared_ptr<const modules::FilterModule> filter;    // after the network: its weights are the last ones
     size_t side = 0;                                                  // of the module: 0 Lite, 1 Full
 
     // More threads may call it together
@@ -74,7 +75,7 @@ inline Json ReadPnam(const fs::path& path)
 inline bool IsStaticModel(const Json& payload)
 {
     const std::string architecture = payload.value("architecture", "");
-    return architecture == "WaveNet" || architecture == "SlimmableContainer";
+    return architecture == "WaveNet" || architecture == "SlimmableContainer" || FilterFor(architecture, payload);
 }
 
 inline Json ModelControls(const Json& payload)
@@ -102,7 +103,7 @@ inline std::vector<std::string> Sizes(const Json& payload)
                 sizes.push_back(sub.at("name"));
                 continue;
             }
-            const Json layers = sub.at("model").at("config").value("layers", Json::array());
+            const Json layers = SplitModel(sub.at("model"), payload).network.at("config").value("layers", Json::array());
             const Json channels = layers.size() == 1 ? layers[0].value("channels", Json()) : Json();
             Require(channels == 3 || channels == 8, "not an A2");
             sizes.push_back(channels == 3 ? "lite" : "full");
@@ -159,6 +160,13 @@ inline EvalNetwork LoadNetwork(const Json& payload, const std::string& size)
         sub = { { "architecture", architecture }, { "config", payload.at("config") }, { "weight_offset", 0 }, { "weight_count", payload.at("weights").size() } };
     }
 
+    FilteredNetwork filtered;
+    if (isStatic)
+    {
+        filtered = SplitModel(sub, payload);
+        sub = filtered.network;
+    }
+
     // The A2 that wave.h computes, and nothing else
     const Json& config = sub.at("config");
     const Json layers = config.value("layers", Json::array());
@@ -192,6 +200,8 @@ inline EvalNetwork LoadNetwork(const Json& payload, const std::string& size)
         Require(weights.size() == WaveWeights(network.channels), "the number of weights does not match the network");
         network.headScale = weights.back();
         weights.pop_back();
+        weights.insert(weights.end(), filtered.weights.begin(), filtered.weights.end());
+        network.filter = filtered.filter;
         network.branch.params = { std::move(weights) };
         return network;
     }
@@ -345,16 +355,21 @@ void InParallel(size_t count, size_t threads, Work&& work)
 // evaluation). So the ESR differs a little from the one of bolt train, which starts after the receptive field.
 inline Vector EvalOutput(const Vector& weights, const EvalNetwork& network, const Vector& input)
 {
-    Vector x(ReceptiveField + input.size(), 0.0f);
-    std::copy(input.begin(), input.end(), x.begin() + ReceptiveField);
+    const size_t before = network.filter ? network.filter->Context() : 0, last = network.filter ? network.filter->Weights() : 0;
+    const Vector own = network.filter ? Vector(weights.begin(), weights.end() - last) : Vector();
+    Vector x(ReceptiveField + before + input.size(), 0.0f);
+    std::copy(input.begin(), input.end(), x.begin() + ReceptiveField + before);
     constexpr size_t Chunk = 48000;
     const size_t length = input.size();
     Vector out(length);
     for (size_t from = 0; from < length; from += Chunk)
     {
         const size_t count = std::min(Chunk, length - from);
-        const Vector part = WaveAfter(weights, network.channels, network.headScale, x.data() + from, ReceptiveField + count, ReceptiveField, network.fastTanh);
-        std::copy(part.begin(), part.end(), out.begin() + from);
+        const Vector part = WaveAfter(network.filter ? own : weights, network.channels, network.headScale, x.data() + from, ReceptiveField + before + count, ReceptiveField, network.fastTanh);
+        if (network.filter)
+            network.filter->Forward(std::span(weights).last(last), part.data(), out.data() + from, count);
+        else
+            std::copy(part.begin(), part.end(), out.begin() + from);
     }
     return out;
 }
