@@ -77,6 +77,18 @@ inline void WeighCaptures(Job& job)
                 total = reference;
             capture.mseScale = std::pow(reference / std::max(total, std::pow(10.0, -5.8)), job.levelExponent / 2);
         }
+    // Noisy recordings count less, down to a tenth: ParaNAM Trainer's capture_loss_scales. Silent captures have no recording
+    for (Capture& capture : job.train)
+        if (capture.noise && !capture.synthetic)
+        {
+            double total = 0;
+            for (float value : capture.target)
+                total += (double)value * value;
+            total /= (double)capture.target.size();
+            const double clean = total > 0 ? std::max(0.0, 1 - *capture.noise / total) : *capture.noise > 0 ? 0.0 : 1.0;
+            capture.mseScale *= std::max(0.1, clean);
+            capture.spectralScale = std::max(0.2, std::sqrt(clean));
+        }
     if (job.waveform == "dual_file_esr")
         DualFileEsr(job);
     else if (job.muteWeight)

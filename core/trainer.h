@@ -161,11 +161,10 @@ public:
         std::vector<std::vector<Vector>> perBranch(2);
         std::vector<const Vector*> grads;
         std::vector<double> rates;
-        const double audio = job.audioRate * std::pow(job.audioGamma,
-            job.isStatic && !job.native ? (double)epoch : std::floor((double)updates / job.audioStepSize));
-        const double hyper = job.hyperRate * std::pow(job.hyperGamma, std::floor((double)updates / job.hyperStepSize));
+        const double audio = job.audioRate * std::pow(job.audioGamma, std::floor((double)(job.audioByEpoch ? epoch : updates) / job.audioStepSize));
+        const double hyper = job.hyperRate * std::pow(job.hyperGamma, std::floor((double)(job.hyperByEpoch ? epoch : updates) / job.hyperStepSize));
 
-        const double spectral = capture.synthetic ? 0.0 : job.mrstftWeight;
+        const double spectral = capture.synthetic ? 0.0 : job.mrstftWeight * capture.spectralScale;
         const Vector* weights[2] = {};
         Vector gradient[2];
         const auto t0 = std::chrono::steady_clock::now();
@@ -207,6 +206,9 @@ public:
                 continue;
             Branch& branch = job.branches[side];
             const auto t2 = std::chrono::steady_clock::now();
+            if (job.lossFactor != 1)
+                for (float& g : gradient[side])
+                    g *= (float)job.lossFactor;
             perBranch[side] = branch.Backward(gradient[side]);
             conditioner += Micro(t2);
             for (size_t i = 0; i < branch.params.size(); i++)
@@ -235,7 +237,7 @@ public:
                 kept.insert(kept.end(), job.branches[side].params[0].begin() + from, job.branches[side].params[0].begin() + to);
             }
         constexpr size_t Hopeless = 50;    // steps skipped in a row
-        if (adam.Update(params, grads, rates, job.decay, job.clip))
+        if (adam.Update(params, grads, rates, job.decay, job.clip, job.adamW))
             skippedInARow = 0;
         else
         {

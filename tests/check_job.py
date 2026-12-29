@@ -543,8 +543,6 @@ REFUSED = [
     ("template.config.submodels", [{"model": {"config": {"layers": [{"activation": [{"type": "Fasttanh"}]}]}}}], "a2_activation"),
     ("preferences.advanced_training.trainable_ir_taps", 512, "trainable_ir_taps"),
     ("model.net.config.trainable_ir_taps", 512, "trainable_ir_taps"),
-    ("preferences.advanced_training.branch_loss_reduction", "mean", "branch_loss_reduction"),
-    ("model.loss.training_recipe", "legacy", "branch_loss_reduction"),
     ("preferences.advanced_training.deterministic_training", True, "deterministic_training"),
     ("learning.trainer.deterministic", True, "deterministic_training"),
     ("preferences.advanced_training.mrstft_floor_dbfs", -80.0, "mrstft_floor_dbfs"),
@@ -552,7 +550,8 @@ REFUSED = [
     ("preferences.advanced_training.mrstft_spectral_convergence", False, "mrstft_spectral_convergence"),
     ("model.loss.mrstft_spectral_convergence", False, "mrstft_spectral_convergence"),
     ("learning.synthetic_mute_loss_weight", 101, "synthetic_mute_loss_weight"),
-    ("preferences.advanced_training.optimizer", "AdamW", "only Adam"),
+    ("preferences.advanced_training.optimizer", "SGD", "only Adam"),
+    ("model.optimizer", {"class": "RMSprop"}, "only Adam"),
     ("learning.snr_weighted_loss_normalization", True, "snr_weighted_loss_normalization"),
     ("learning.bolt_modules", {"nothing": {}}, "no module"),
     ("learning.bolt_modules", {"rms_level": {"weight": 9}}, "bolt_modules.rms_level.weight"),
@@ -594,7 +593,7 @@ def refusing(exe, test, folder: Path) -> None:
     test("ParaNAM job: the gradient check is always there", "nonfinite" not in text, text)
     code, text = said([("learning.waveform_loss", "dual_file_esr_level"), ("learning.rms_level_weight", 9)])
     test("ParaNAM job: dual_file_esr_level is the module rms_level", code == 3 and "rms_level.weight" in text, text)
-    code, text = said([REFUSED[0][:2], REFUSED[3][:2]])
+    code, text = said([REFUSED[0][:2], next(r[:2] for r in REFUSED if r[0].endswith("trainable_ir_taps"))])
     test("ParaNAM job: all of them in one go", "a2_activation" in text and "trainable_ir_taps" in text, text)
     code, text = said([("model.loss.mrstft_weight", 0), next(r[:2] for r in REFUSED if r[0] == "model.loss.mrstft_floor_dbfs")])
     test("ParaNAM job: the floor does not matter without the MRSTFT", "mrstft_floor_dbfs" not in text, text)

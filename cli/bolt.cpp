@@ -150,9 +150,9 @@ std::string UniformRow(const std::string& state) { return "uniform weights: " + 
 std::vector<std::string> Recipe(const pnam::Job& job)
 {
     auto rate = [](double start, double factor, const std::string& every) { return std::format("{:g}, x{:g} every {}", start, factor, every); };
-    auto steps = [](double count) { return std::format("{:g} steps", count); };
+    auto every = [](double count, bool epochs) { return epochs && count == 1 ? "epoch" : std::format("{:g} {}", count, epochs ? "epochs" : "steps"); };
     std::vector<std::string> rows = { std::format("batch: {}   NY: {} samples   seed: {}", job.batch, job.frames, job.seed),
-        "learning rate: " + rate(job.audioRate, job.audioGamma, job.isStatic && !job.native ? "epoch" : steps(job.audioStepSize)) };
+        "learning rate: " + rate(job.audioRate, job.audioGamma, every(job.audioStepSize, job.audioByEpoch)) };
     if (!job.isStatic)
     {
         const size_t side = job.active[1] ? 1 : 0;
@@ -165,15 +165,19 @@ std::vector<std::string> Recipe(const pnam::Job& job)
         for (const pnam::Json& target : map.is_object() ? map.at("targets") : map)
             rank = std::max(rank, target.value("rank", (size_t)0));
         rows.push_back("hypernetwork: " + shape + "   rank: " + std::to_string(rank));
-        rows.push_back("hypernetwork rate: " + rate(job.hyperRate, job.hyperGamma, steps(job.hyperStepSize)));
+        rows.push_back("hypernetwork rate: " + rate(job.hyperRate, job.hyperGamma, every(job.hyperStepSize, job.hyperByEpoch)));
     }
-    rows.push_back(std::format("weight decay: {:g}   clip: {}", job.decay, job.clip > 0 ? std::format("{:g}", job.clip) : "off"));
+    rows.push_back(std::format("{}weight decay: {:g}   clip: {}", job.adamW ? "AdamW   " : "", job.decay, job.clip > 0 ? std::format("{:g}", job.clip) : "off"));
     std::string loss = "loss: " + job.waveform;
     if (job.waveform == "dual_file_esr")
         loss += std::format(" (pre-emphasis {:g}, raw {:g}, floor {:g} dB, scale {:g})", job.preEmphasis, job.rawWeight, job.floorDb, job.lossScale);
     else if (job.levelExponent != 0)
         loss += std::format(" (level exponent {:g})", job.levelExponent);
+    if (job.lossFactor != 1)
+        loss += ", mean of Lite and Full";
     rows.push_back(loss);
+    if (const auto noisy = std::count_if(job.train.begin(), job.train.end(), [](const pnam::Capture& c) { return c.noise.has_value(); }))
+        rows.push_back(std::format("weighed by their noise: {} captures of {}", noisy, job.train.size()));
     if (job.muteWeight && std::any_of(job.train.begin(), job.train.end(), [](const pnam::Capture& c) { return c.synthetic; }))
         rows.push_back(std::format("silent captures: weight {:g}", *job.muteWeight));
     for (const pnam::ModuleChoice& choice : job.modules)

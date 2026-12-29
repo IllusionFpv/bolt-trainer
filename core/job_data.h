@@ -43,6 +43,8 @@ struct Capture
     double mseScale = 1;     // times 2/(samples in the batch): the waveform error
     double emphScale = 0;    // ESR: the weight of the pre-emphasized error (0 = MSE)
     bool synthetic = false;
+    std::optional<double> noise;    // power of the noise in the recording: with it the capture weighs less (core/loss.h)
+    double spectralScale = 1;       // times the weight of the MRSTFT
 };
 
 namespace modules { struct Module; }
@@ -79,6 +81,9 @@ struct Job
     bool spectralConvergence = true;    // in the MRSTFT, besides the log magnitude
     double audioGamma = 1, hyperGamma = 1;    // learning rate decay, every stepSize updates
     double audioStepSize = 1, hyperStepSize = 1;    // may be fractional
+    bool audioByEpoch = false, hyperByEpoch = false;    // the step sizes count epochs instead of updates
+    bool adamW = false;      // the decay on the weights, not in the gradient
+    double lossFactor = 1;   // of each network: 0.5 = the mean of Lite and Full instead of the sum
     std::string waveform = "mse";
     double preEmphasis = 0.85, rawWeight = 1, floorDb = 30, lossScale = 1;    // dual_file_esr only
     double levelExponent = 0;    // weight of each capture for its level (0 = none)

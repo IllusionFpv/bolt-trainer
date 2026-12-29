@@ -198,7 +198,7 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const Json& 
             level(payload["config"]["submodels"][side]["metadata"], best[side].level);
     level(metadata, best[main].level);
 
-    metadata["training"] = { { "optimizer", "Adam" },
+    metadata["training"] = { { "optimizer", job.adamW ? "AdamW" : "Adam" },
         { "waveform_loss", job.waveform },
         { "mrstft_weight", job.mrstftWeight },
         { "validation_esr_full", best[1].esr }, { "validation_esr_lite", best[0].esr },
@@ -271,7 +271,7 @@ inline std::string BuildNam(const Job& job, const Best (&best)[2], const Json& m
     metadata["date"] = date;
     level(metadata, best[main].level);
     const std::string name = main ? "full" : "lite";
-    Json& training = metadata["training"] = { { "optimizer", "Adam" }, { "waveform_loss", "mse" },
+    Json& training = metadata["training"] = { { "optimizer", job.adamW ? "AdamW" : "Adam" }, { "waveform_loss", "mse" },
         { "mrstft_weight", job.mrstftWeight }, { "validation_reference", name },
         { "validation_esr", best[main].esr }, { "epoch", best[main].epoch }, { "checkpoint_method", "validation" } };
     training.update(maker);

@@ -349,7 +349,6 @@ inline void RefuseUnsupported(const Json& spec, const Json& payload)
     refuse((options.contains("a2_activation") && options["a2_activation"] != "LeakyReLU") || OtherActivation(net)
         || OtherActivation(payload.value("config", Json::object())), "a2_activation (only LeakyReLU)");
     refuse(number(options, "trainable_ir_taps", 0) != 0 || number(net, "trainable_ir_taps", 0) != 0, "trainable_ir_taps");
-    refuse(options.value("branch_loss_reduction", "sum") != "sum" || loss.value("training_recipe", "a2") == "legacy", "branch_loss_reduction (only sum)");
     refuse(on(options, "deterministic_training") || on(trainer, "deterministic"), "deterministic_training");
     if (number(loss, "mrstft_weight", 0) != 0)    // without the MRSTFT these two mean nothing
     {
@@ -406,13 +405,19 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
         Require(weight.is_number() && weight.get<double>() >= 0 && weight.get<double>() <= 100, "synthetic_mute_loss_weight (0 to 100)");
         job.muteWeight = weight.get<double>();
     }
-    Require(options.value("optimizer", "Adam") == "Adam", "only Adam");
-    Require(!learning.value("snr_weighted_loss_normalization", false), "snr_weighted_loss_normalization");
+    const std::string kind = model.value("optimizer", Json::object()).value("class", options.value("optimizer", "Adam"));
+    Require(kind == "Adam" || kind == "AdamW", "optimizer " + kind + " (only Adam and AdamW)");
+    job.adamW = kind == "AdamW";
+    const bool snr = learning.value("snr_weighted_loss_normalization", false) && !job.isStatic;
+    // The app measures the noise before the training starts; null = it could not, and that capture counts in full
+    Require(!snr || samples == Samples::None || learning.contains("snr_noise_powers"), "snr_weighted_loss_normalization without snr_noise_powers");
     Require(options.value("checkpoint_method", "validation") == "validation", "checkpoint_method (only validation)");
     const std::string flavor = options.value("a2_flavor", "packed");    // widths to train
     Require(flavor == "packed" || flavor == "full" || flavor == "lite", "a2_flavor " + flavor);
     job.active[0] = flavor != "full";    // Lite
     job.active[1] = flavor != "lite";    // Full
+    if (flavor == "packed" && model.value("loss", Json::object()).value("training_recipe", "a2") == "legacy")    // branch_loss_reduction: mean
+        job.lossFactor = 0.5;
 
     job.payload = payload;
     job.shapes = tmpl.value("shapes", Json::array());
@@ -453,22 +458,23 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
         const Json& scheduler = model.at("lr_scheduler");
         Require(scheduler.at("class") == "ExponentialLR", "static lr_scheduler (only ExponentialLR)");
         job.audioGamma = scheduler.at("kwargs").at("gamma");
+        job.audioByEpoch = true;
     }
     else if (model.contains("lr_scheduler") && !model.at("lr_scheduler").is_null())
     {
         const Json& scheduler = model.at("lr_scheduler");
-        const std::string kind = scheduler.at("class");
-        const bool one = kind == "StepLR" || kind == "UpdateCadenceLR";    // the hypernetwork follows the network
-        Require(one || kind == "IndependentGroupLR", "lr_scheduler " + kind);
-        auto read = [&](const char* group, double& gamma, double& size)
+        const std::string name = scheduler.at("class");
+        const bool one = name == "StepLR" || name == "UpdateCadenceLR" || name == "ExponentialLR";    // the hypernetwork follows the network
+        Require(one || name == "IndependentGroupLR", "lr_scheduler " + name);
+        auto read = [&](const char* group, double& gamma, double& size, bool& byEpoch)
             {
                 const Json& g = one ? scheduler.at("kwargs") : scheduler.at("kwargs").at(group);
-                Require((one ? scheduler : g).value("interval", "epoch") == "step", "learning rate per epoch");
+                byEpoch = (one ? scheduler : g).value("interval", "epoch") != "step";
                 gamma = g.at("gamma");
                 size = g.value("step_size", 1.0);
             };
-        read("audio", job.audioGamma, job.audioStepSize);
-        read("hypernetwork", job.hyperGamma, job.hyperStepSize);
+        read("audio", job.audioGamma, job.audioStepSize, job.audioByEpoch);
+        read("hypernetwork", job.hyperGamma, job.hyperStepSize, job.hyperByEpoch);
     }
 
     const int rate = payload.at("sample_rate").get<int>();
@@ -508,6 +514,19 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
             if (training)
             {
                 capture.synthetic = synthetic.count(index - 1) != 0;
+                if (snr && !capture.synthetic)
+                {
+                    std::string path = row.at("y_path");
+                    std::replace(path.begin(), path.end(), '\\', '/');
+                    const Json& powers = learning.at("snr_noise_powers");
+                    Require(powers.contains(path), "snr_noise_powers without " + path);
+                    if (const Json& power = powers.at(path); !power.is_null())
+                    {
+                        const double scale = row.value("y_scale", 1.0);
+                        capture.noise = power.get<double>() * scale * scale;
+                        Require(*capture.noise >= 0 && std::isfinite(*capture.noise), "snr_noise_powers of " + path);
+                    }
+                }
                 job.train.push_back(std::move(capture));
             }
             else

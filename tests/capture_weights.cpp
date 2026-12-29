@@ -58,5 +58,19 @@ int main()
         Check("  MSE, energy 4", job.train[2].mseScale, std::pow(10.0, -1.8) / 4);
         Check("  MSE, silent", job.train[4].mseScale, weight.value_or(1));
     }
+
+    // Energy 4, noise 1: three quarters are clean. Energy 1, all noise: the least. The others are not measured, or silent
+    std::printf("noise\n");
+    pnam::Job job = Make("mse", {});
+    job.train[2].noise = 1;
+    job.train[1].noise = 5;
+    job.train[4].noise = 1;
+    pnam::WeighCaptures(job);
+    const double wanted[5][2] = { { 1, 1 }, { 0.1, 0.2 }, { 0.75, std::sqrt(0.75) }, { 1, 1 }, { 1, 1 } };
+    for (int c = 0; c < 5; c++)
+    {
+        Check("  waveform", job.train[c].mseScale, wanted[c][0]);
+        Check("  MRSTFT", job.train[c].spectralScale, wanted[c][1]);
+    }
     return failed != 0;
 }

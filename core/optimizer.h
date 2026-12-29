@@ -13,14 +13,14 @@
 
 namespace pnam
 {
-// Adam (beta 0.9 / 0.999) with weight decay added to the gradient and clipping by global norm
+// Adam (beta 0.9 / 0.999) with clipping by global norm. The weight decay is added to the gradient or, for AdamW, taken from the weights
 class Adam
 {
 public:
     // False, with nothing changed, if the gradient is not made of finite numbers: a single one of those would ruin the weights
     // and the moments for good
     bool Update(const std::vector<Vector*>& params, const std::vector<const Vector*>& gradients, const std::vector<double>& rates,
-        double decay, double clip)
+        double decay, double clip, bool adamW = false)
     {
         if (moments.empty())
             for (const Vector* p : params)
@@ -43,7 +43,9 @@ public:
             const float rate = (float)(rates[i] / (1 - std::pow(0.9, (double)step)));
 
             value = ConstColumn(gradients[i]->data(), n) * (float)factor;
-            if (decay != 0)
+            if (adamW)
+                w *= (float)(1 - rates[i] * decay);
+            else if (decay != 0)
                 value += (float)decay * w;
             m = m * 0.9f + 0.1f * value;
             v = (v.array() * 0.999f + 0.001f * value.array().square()).matrix();

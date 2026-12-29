@@ -37,9 +37,9 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target bolt capture_weights --parallel
-      - name: How much each capture weighs
-        run: build/capture_weights
+          cmake --build build --target bolt capture_weights adam_step --parallel
+      - name: How much each capture weighs, and Adam
+        run: build/capture_weights && build/adam_step
       - name: Job format and checks
         run: python3 tests/check_job.py build/bolt
       - name: bolt new
