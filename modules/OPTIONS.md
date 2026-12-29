@@ -13,7 +13,6 @@ Who does what, and the hooks still to be made: [HOOKS.md](HOOKS.md).
 | `waveform_loss` | `segment_esr` | a module: its hook is ready (HOOKS.md). The job asks for it in `learning.bolt_modules`, with `waveform_loss` at `mse` |
 | `trainable_ir_taps` | above 0 | a filter after the network (kernel in cpugrad: `trainable_fir.comp`): needs an interface, the export and a player that supports it |
 | FiLM (`hypernetwork_recipe`: `FiLMA2 Neural`, `FiLMA2 Linear`) | all | another conditioner (in cpugrad: `gpugrad/GpuConditioner.h`): needs an interface, the export |
-| device `cpu` | | the training on the processor |
 
 ## Done as a module
 
@@ -27,7 +26,7 @@ Who does what, and the hooks still to be made: [HOOKS.md](HOOKS.md).
 `condition_dilated_convolutions`, `learning_rate`, `hypernetwork_learning_rate` and their decay in steps, `ny`, batch, epochs,
 `training_seed`, `weight_decay`, `gradient_clipping`, `gradient_clip_val`, `waveform_loss` (`mse`, `dual_file_esr`), `dual_pre_emphasis`,
 `dual_raw_weight`, `dual_floor_db`, `waveform_loss_scale`, `rms_loss_normalization` and its exponent, `synthetic_mute_reference_rms`, `synthetic_mute_loss_weight`,
-`fit_mrstft`, `mrstft_weight`, `mrstft_spectral_convergence`, `mrstft_floor_dbfs`, `deterministic_training`, all the rate presets, `optimizer`, `branch_loss_reduction`, `snr_weighted_loss_normalization`, 16-bit. `check_nonfinite_gradients` is always on.
+`fit_mrstft`, `mrstft_weight`, `mrstft_spectral_convergence`, `mrstft_floor_dbfs`, `deterministic_training`, all the rate presets, `optimizer`, `branch_loss_reduction`, `snr_weighted_loss_normalization`, 16-bit, device `cpu` (`bolt train --device cpu`). `check_nonfinite_gradients` is always on.
 
 `AdamW`, the mean of the networks, a rate that changes every epoch and the weights for the noise are read from a job of ParaNAM Trainer;
 Bolt's own `job.json` has no key for them.

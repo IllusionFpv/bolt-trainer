@@ -52,6 +52,14 @@ public:
         context.Dispatch("rms_level", {}, push, 1, (uint32_t)at.windows);
     }
 
+    void AddGradient(const LossWindow& at) const override
+    {
+        const double power = Power(at.output, at.frames) + Tiny;
+        const float scale = (float)(at.table[1] * std::clamp((10 * std::log10(power) - at.table[0]) / 3, -1.0, 1.0) / power);
+        for (size_t t = 0; t < at.frames; t++)
+            at.gradient[t] += scale * at.output[t];
+    }
+
 private:
     static constexpr double Tiny = 1e-14;    // -140 dBFS, as in the shader
 

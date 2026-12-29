@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
-// The gradient of the RMS level loss computed by the GPU against the derivative of the loss, written here in double precision and
-// measured by moving the output a little. Exit code 1 if they differ.
+// The gradient of the RMS level loss, computed by the GPU and by the processor, against the derivative of the loss, written here in
+// double precision and measured by moving the output a little. Exit code 1 if they differ.
 #include <cstdio>
 #include <memory>
 #include <random>
@@ -70,8 +70,15 @@ int main()
         context->Submit();
         context->Download(gradient, after.data());
 
-        for (size_t w = 0; w < Windows; w++)
+        for (size_t i = 0; i < 2 * Windows; i++)
         {
+            const bool cpu = i >= Windows;
+            const size_t w = i % Windows;
+            if (cpu)
+            {
+                std::copy_n(&before[w * Frames], Frames, &after[w * Frames]);
+                module.AddGradient({ std::span(table).subspan(w * module.WordsPerWindow(), module.WordsPerWindow()), &output[w * Frames], nullptr, &after[w * Frames], Frames });    // it does not read the target
+            }
             const bool counts = !mute && w != 3;
             const double level = Level(&target[w * Frames], 1, 0, 0);
             double worst = 0, largest = 0;
@@ -88,7 +95,7 @@ int main()
             const double steep = levels[w][0] > 0 ? Weight / (Windows - 1) * 20 / (3 * std::numbers::ln10 * Frames * levels[w][0]) : 0;
             const bool good = worst <= 1e-4 * largest + 1e-5 * steep + 1e-10 && (largest > 1e-4 * steep) == (counts && w != 4 && w != 5);
             failed += !good;
-            std::printf("%s  %swindow %zu: gradient up to %.3g, difference %.2g\n", good ? "ok  " : "FAIL", mute ? "mute, " : "", w, largest, worst);
+            std::printf("%s  %s, %swindow %zu: gradient up to %.3g, difference %.2g\n", good ? "ok  " : "FAIL", cpu ? "processor" : "GPU", mute ? "mute, " : "", w, largest, worst);
         }
     }
     return failed != 0;

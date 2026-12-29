@@ -65,7 +65,9 @@ validation, pause and resume. Steps whose gradient is not finite are skipped. An
 
 ## How fast is your card?
 
-`bolt bench` times the same step as `bolt train`, on made-up data, in about 40 s. An RX 7600:
+Without a graphics card that can train, `bolt train JOB --device cpu` uses the processor: the same training, much slower.
+
+`bolt bench` times the same step as `bolt train`, on made-up data, in about 40 s (`--device cpu`: the processor). An RX 7600:
 
 ```
                   32-bit    16-bit
@@ -138,6 +140,7 @@ screen, `sound_best.wav`, `sound_finished.wav` and `sound_riff.wav`, are there t
 - `cli/bolt.cpp`: commands and training loop. `cli/eval.h`: `bolt eval`. `cli/stability.h`: `bolt stability`. `cli/inspect.h`: `bolt hypernetwork`, `bolt loudness`. `cli/screen.h`, `wave.h`, `sixel.h`: the screen in the terminal.
 - `core/a2.h`: the A2 on the cpugrad backend. `core/gpu_a2.h`: on the GPU, weights written at every step and gradients read
   back (in the order of `.nam` files); `Forward`/`Backward` and `Step` (a whole step in a single submission).
+- `core/cpu_a2.h`: the same step on the processor (`--device cpu`), a copy of the network for each window. `tests/cpu_step.cpp` compares the two.
 - `core/hypernet.h`: hypernetwork and Adam. `core/bolt_job.h`: `job.json`, its checks, model structure and initial weights.
   `core/new_job.h`: `bolt new`.
   `core/job.h`: captures, WAVs and ParaNAM Trainer's job. `core/export.h`: `.pnam`, `.nam`, loudness and gain, checkpoint.

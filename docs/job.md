@@ -219,12 +219,12 @@ longer be compared.
 
 | Command | What it does |
 |---|---|
-| `bolt train JOB [--data DIR] [--epochs N] [--gpus 1\|2]` | trains, or resumes if there is a checkpoint |
-| `bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1\|2] [--name NAME] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...]` | a static model from two WAVs: makes the job, then trains it |
+| `bolt train JOB [--data DIR] [--epochs N] [--gpus 1\|2 \| --device cpu]` | trains, or resumes if there is a checkpoint. `--device cpu`: on the processor |
+| `bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1\|2 \| --device cpu] [--name NAME] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...]` | a static model from two WAVs: makes the job, then trains it |
 | `bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]` | writes the job of a folder of captures |
 | `bolt check JOB [--data DIR] [--json]` | can the job be trained? Lists **all** the reasons why not, without using the GPU |
 | `bolt watch JOB` | follows a training of another process |
-| `bolt bench [--gpus 1\|2] [--seconds N] [--json]` | how fast this card trains, in 32 and 16 bit: about 40 s, needs no job. `--seconds`: length of each of the six measurements (5) |
+| `bolt bench [--gpus 1\|2 \| --device cpu] [--seconds N] [--json]` | how fast this card (or processor) trains, in 32 and 16 bit: about 40 s, needs no job. `--seconds`: length of each of the six measurements (5) |
 | `bolt eval MODEL.pnam DATA [--csv FILE] [--size full\|lite] [--all] [--data DIR] [--threads N]` | how close a finished model is to each validation (`--all`: to the training captures too), on the processor. `DATA`: a `job.json` or ParaNAM Trainer's `data.json`, or their folder |
 | `bolt stability MODEL.pnam [--input WAV] [--json FILE] [--threads N]` | does the model blow up on signals it was not trained on? On the processor. `--input`: also tries two seconds of the training input, 6 dB louder |
 | `bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]` | how much of its hypernetwork the Full uses. `DATA` as for `bolt eval`: only the training positions are read, no WAV |
@@ -248,7 +248,13 @@ or not finite, the model is unstable. The exit code is 0 in both cases; the answ
 network is enough); the size of the changes against the base weights; and, along each knob, the length of the path over that of the
 straight lines between training positions (`smoothness`: 1 is straight, well above it the model wobbles between the captures).
 
-Exit codes: 0 finished, paused or stopped (`status` tells which), 1 error, 2 wrong command, 3 invalid or unsupported job.
+Exit codes: 0 finished, paused or stopped (`status` tells which), 1 error, 2 wrong command, 3 invalid or unsupported job, 4 no graphics
+card can train (`train` and `bench`): none, no Vulkan driver, or one without what Bolt needs.
+
+**On the processor** (`--device cpu`) the training is the same, much slower: same loss, same order of the windows, same files. Results are not
+the GPU's to the last bit, and do not depend on the number of threads: one for each physical core, or `BOLT_THREADS`. It is always at
+32 bits, also when the job asks for 16. A checkpoint can go on where another one began, card or processor. `bolt bench --device cpu --json`
+has `device`, `cpu` and `threads` in place of the keys about the cards, and the same `results`.
 
 Besides keys and files, `check` finds cases that pass silently with a ParaNAM Trainer job:
 

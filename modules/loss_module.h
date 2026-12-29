@@ -34,6 +34,16 @@ struct LossPlaces
     uint32_t targetOffsets, targetShift;
 };
 
+// One window, on the processor
+struct LossWindow
+{
+    std::span<const float> table;        // the WordsPerWindow() numbers of this window
+    const float* output;                 // of the network
+    const float* target;
+    float* gradient;                     // where the gradient goes
+    size_t frames;                       // samples of each of the three
+};
+
 class LossModule
 {
 public:
@@ -50,5 +60,8 @@ public:
     // Records the commands that ADD the gradient of the term to outputGradient. Called once per capture; it must not keep anything
     // of the context
     virtual void Record(gpugrad::GpuTrainingContext& context, const LossPlaces& at) const = 0;
+
+    // The same on the processor, for one window: adds the gradient of the term to at.gradient. Called by several threads together
+    virtual void AddGradient(const LossWindow& at) const = 0;
 };
 }

@@ -34,6 +34,12 @@ public:
         context.Dispatch("window_mse", {}, push, gpugrad::NumGroups(at.frames), (uint32_t)at.windows);
     }
 
+    void AddGradient(const LossWindow& at) const override
+    {
+        for (size_t t = 0; t < at.frames; t++)
+            at.gradient[t] += (at.output[t] - at.target[t]) * at.table[0];
+    }
+
 private:
     double scale;
 };

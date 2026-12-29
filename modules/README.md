@@ -26,6 +26,6 @@ Nothing in Bolt changes. A job that asks for one of them is refused by a Bolt th
    of the ordinary step: a module has kernels of its own.
 2. **It depends on gpugrad and on the interface here, not on the rest of Bolt.** Today there is one interface, for the terms of the
    loss, added to the others or in place of the waveform loss: [loss_module.h](loss_module.h).
-3. **It comes with a test** that needs nothing else: `test.cpp` compares the gradient of the GPU with the derivative of the loss.
+3. **It comes with a test** that needs nothing else: `test.cpp` compares the gradients of the GPU and of the processor with the derivative of the loss.
 
 How to write one: [AGENTS.md](AGENTS.md). Which options of ParaNAM Trainer are missing: [OPTIONS.md](OPTIONS.md).

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
-// bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2]
+// bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2 | --device cpu]
 //       trains the job (job.json, docs/job.md). Writes next to it: model.pnam (the best one) and checkpoint.bin (at the
 //       end of each epoch); if the checkpoint is already there, resumes from it. Progress in progress.json; command.json
 //       {"action": "pause"|"stop"} stops it (control.h)
@@ -19,7 +19,7 @@
 //       how much of its hypernetwork the model uses. DATA as for bolt eval: only the training positions are read (inspect.h)
 // bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]
 //       loudness and gain measured again; --out: writes copies of the models with the new numbers
-// bolt bench [--gpus 1|2] [--seconds N] [--json]    how fast this card trains: needs no job
+// bolt bench [--gpus 1|2 | --device cpu] [--seconds N] [--json]    how fast this card trains: needs no job
 // bolt help recipe    the names and the values of --set
 // bolt help modules   the modules inside this program (modules/README.md)
 // bolt --version
@@ -198,7 +198,7 @@ std::vector<std::string> Recipe(const pnam::Job& job)
 // The rows of the [i] panel
 void Describe(pnam::Screen& screen, const pnam::Job& job, const pnam::fs::path& dir, const std::string& device, const std::string& uniform)
 {
-    screen.info = { "GPU: " + device, UniformRow(uniform),
+    screen.info = { "device: " + device, UniformRow(uniform),
         std::string("network: ") + (!job.active[0] ? "Full only" : !job.active[1] ? "Lite only" : "Full + Lite")
             + (job.half ? "   16-bit activations" : "   32-bit"),
         "captures: " + std::to_string(job.train.size()) + "   validations: " + std::to_string(job.validation.size()) };
@@ -231,7 +231,7 @@ public:
             std::printf("Resumed from epoch %zu (best %s %.6f at epoch %llu)\n", epoch, primary ? "Full" : "Lite", best[primary].esr,
                 (unsigned long long)best[primary].epoch);
         }
-        pnam::Control control(jobDir, DeviceName(), pnam::UniformWeights(device));
+        pnam::Control control(jobDir, DeviceName(), Uniform());
         control.Resume(epoch);
 
         pnam::Screen screen;
@@ -242,7 +242,7 @@ public:
         {
             screen.full.active = job.active[1];
             screen.lite.active = job.active[0];
-            Describe(screen, job, jobDir, DeviceName(), pnam::UniformWeights(device) ? "on" : "off");
+            Describe(screen, job, jobDir, DeviceName(), Uniform() ? "on" : "off");
             screen.info.push_back("model: " + pnam::Utf8(pnamPath));
             for (const pnam::Json& record : control.History())
             {
@@ -391,7 +391,7 @@ public:
             }
             else
                 conditioner = optimizer = 0, lite ? (void)(lite->times = {}) : void(), full ? (void)(full->times = {}) : void(),
-                    both ? (void)(both->times = {}) : void();
+                    both ? (void)(both->times = {}) : void(), cpu ? (void)(cpu->times = {}) : void();
             control.Epoch(epoch, job.active[1] ? pnam::Json(esrFull) : pnam::Json(), job.active[0] ? pnam::Json(esrLite) : pnam::Json(),
                 best[primary].esr);
             const double seconds = std::chrono::duration<double>(end - begin).count();
@@ -435,6 +435,8 @@ private:
                     t.record / steps, t.submit / steps, t.gpu / steps, t.read / steps);
                 t = {};
             };
+        if (cpu)
+            print("Processor", cpu->times);
         if (both)
             print("Lite + Full", both->times);
         if (lite)
@@ -653,10 +655,16 @@ int CheckJob(const pnam::fs::path& path, const pnam::fs::path& dataDir, bool jso
     return problems.empty() ? 0 : 3;
 }
 
+// 3: the job cannot be trained; 4: there is no graphics card that can train it (docs/job.md)
+int ExitCode(const std::exception& e)
+{
+    return dynamic_cast<const pnam::JobError*>(&e) ? 3 : dynamic_cast<const pnam::NoGpu*>(&e) ? 4 : 1;
+}
+
 int Usage()
 {
-    std::fprintf(stderr, "usage: bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2]\n"
-                         "       bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1|2] [--name NAME] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...]\n"
+    std::fprintf(stderr, "usage: bolt train JOB [--data DIR] [--epochs N] [--gpus 1|2 | --device cpu]\n"
+                         "       bolt train INPUT.wav CAPTURE.wav [--epochs N] [--gpus 1|2 | --device cpu] [--name NAME] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...]\n"
                          "       bolt new FOLDER [--name NAME] [--epochs N] [--delay SAMPLES] [--skip-start SECONDS] [--full-only] [--16bit] [--set NAME=VALUE ...] [--force]\n"
                          "       bolt check JOB [--data DIR] [--json]\n"
                          "       bolt watch JOB\n"
@@ -664,7 +672,7 @@ int Usage()
                          "       bolt stability MODEL.pnam [--input WAV] [--json FILE] [--threads N]\n"
                          "       bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]\n"
                          "       bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]\n"
-                         "       bolt bench [--gpus 1|2] [--seconds N] [--json]\n"
+                         "       bolt bench [--gpus 1|2 | --device cpu] [--seconds N] [--json]\n"
                          "       bolt help recipe | modules\n"
                          "       bolt --version\n");
     return 2;
@@ -818,7 +826,7 @@ Speed MeasureSpeed(bool lite, bool full, bool half, const std::string& gpus, dou
 // How fast this card trains, without a job or WAVs
 int Bench(const std::vector<std::string>& args)
 {
-    bool json = false;
+    bool json = false, onCpu = false;
     double seconds = 5;
     std::string gpus = std::getenv("PNAM_GPU") ? std::getenv("PNAM_GPU") : "1";
     for (size_t i = 0; i < args.size(); i++)
@@ -828,12 +836,14 @@ int Bench(const std::vector<std::string>& args)
             json = true;
         else if (args[i] == "--gpus" && (value == "1" || value == "2"))
             gpus = value, i++;
+        else if (args[i] == "--device" && (value == "cpu" || value == "gpu"))
+            onCpu = value == "cpu", i++;
         else if (args[i] == "--seconds" && !value.empty() && value.size() < 4 && value.find_first_not_of("0123456789") == std::string::npos
             && std::stoi(value) > 0)
             seconds = std::stoi(value), i++;
         else
         {
-            const bool known = args[i] == "--gpus" || args[i] == "--seconds";
+            const bool known = args[i] == "--gpus" || args[i] == "--device" || args[i] == "--seconds";
             std::fprintf(stderr, known ? "%s: missing or invalid value\n" : "unknown option: %s\n", args[i].c_str());
             return Usage();
         }
@@ -842,8 +852,13 @@ int Bench(const std::vector<std::string>& args)
     gpugrad::GpuDeviceInfo info;
     bool can16 = false, uniform = false;
     std::vector<std::string> names;
+    onCpu = onCpu || gpus == "cpu";    // PNAM_GPU
+    if (onCpu)
+        gpus = "cpu";
+    else
     {
-        const gpugrad::GpuDevice device;
+        const auto opened = pnam::OpenGpu();
+        const gpugrad::GpuDevice& device = *opened;
         info = device.GetInfo();
         can16 = device.HasStorage16();
         uniform = pnam::UniformWeights(device);
@@ -865,7 +880,10 @@ int Bench(const std::vector<std::string>& args)
     }
     const pnam::Job sizes{};
     pnam::Json results = pnam::Json::array();
-    if (!json)
+    if (!json && onCpu)
+        std::printf("%s, %zu threads\n\nTraining steps per second (it/s), batch %zu, windows of %zu samples:\n\n%-14s%10s%10s\n", pnam::CpuName().c_str(),
+            pnam::CpuThreads(), sizes.batch, sizes.frames, "", "32-bit", "16-bit");
+    else if (!json)
     {
         std::printf("%s%s (%s, %.0f GB)\n%s, Vulkan %s, uniform weights %s\n\nTraining steps per second (it/s), batch %zu, windows of %zu samples:\n\n"
                     "%-14s%10s%10s\n", names[0].c_str(), names.size() > 1 ? (" + " + names[1]).c_str() : "", info.Type.c_str(),
@@ -904,19 +922,24 @@ int Bench(const std::vector<std::string>& args)
             std::printf("\n");
     }
 
-    if (json)
-        std::printf("%s\n", pnam::Json({ { "gpus", names }, { "type", info.Type }, { "driver", info.Driver }, { "vulkan", info.VulkanVersion },
+    if (json && onCpu)
+        std::printf("%s\n", pnam::Json({ { "device", "cpu" }, { "cpu", pnam::CpuName() }, { "threads", pnam::CpuThreads() }, { "half_precision", false },
+            { "batch", sizes.batch }, { "window", sizes.frames }, { "results", results } }).dump(1, ' ', false, pnam::Json::error_handler_t::replace).c_str());
+    else if (json)
+        std::printf("%s\n", pnam::Json({ { "device", "gpu" }, { "gpus", names }, { "type", info.Type }, { "driver", info.Driver }, { "vulkan", info.VulkanVersion },
             { "memory_bytes", info.MemoryBytes }, { "half_precision", can16 }, { "uniform_weights", uniform }, { "batch", sizes.batch }, { "window", sizes.frames },
             { "results", results } }).dump(1, ' ', false, pnam::Json::error_handler_t::replace).c_str());
     else
     {
         std::printf("\n");
-        if (!can16)
+        if (onCpu)
+            std::printf("16-bit is only for graphics cards.\n");
+        else if (!can16)
             std::printf("No 16-bit: this card or its driver cannot store 16-bit numbers (storageBuffer16BitAccess).\n");
-        if (info.Type != "discrete")
+        if (!onCpu && info.Type != "discrete")
             std::printf("This is not a dedicated graphics card: training will be slow.\n");
         if (worst > 0.1)
-            std::printf("The speed changed by up to %.0f%% during a measurement: close what else uses the card and try again.\n", 100 * worst);
+            std::printf("The speed changed by up to %.0f%% during a measurement: close what else uses the %s and try again.\n", 100 * worst, onCpu ? "processor" : "card");
     }
     return 0;
 }
@@ -1030,7 +1053,7 @@ int TrainPair(std::vector<std::string>& args)
             std::fprintf(stderr, "unknown option: --force\n");
             return Usage();
         }
-        const bool gpus = args[i] == "--gpus", epochs = args[i] == "--epochs", value = i + 1 < args.size();
+        const bool gpus = args[i] == "--gpus" || args[i] == "--device", epochs = args[i] == "--epochs", value = i + 1 < args.size();
         if (gpus || epochs)
             training.push_back(args[i]);
         if (!gpus)
@@ -1065,7 +1088,7 @@ int TrainPair(std::vector<std::string>& args)
     {
         std::fflush(stdout);
         std::fprintf(stderr, "error: %s\n", e.what());
-        return dynamic_cast<const pnam::JobError*>(&e) ? 3 : 1;
+        return ExitCode(e);
     }
 }
 
@@ -1253,7 +1276,7 @@ int main(int argc, char** argv)
         {
             std::fflush(stdout);
             std::fprintf(stderr, "\nerror: %s\n", e.what());
-            return 1;
+            return ExitCode(e);
         }
     }
 
@@ -1274,7 +1297,7 @@ int main(int argc, char** argv)
     pnam::fs::path dataDir, stepsDir, measure, orderPath, modelPath;
     std::string gpus = std::getenv("PNAM_GPU") ? std::getenv("PNAM_GPU") : "1";
     size_t epochs = 0;
-    bool json = false;
+    bool json = false, onCpu = false;
     for (size_t i = 1; i < args.size() && command != "new"; i++)    // new reads its own
     {
         const std::string option = args[i];
@@ -1285,7 +1308,7 @@ int main(int argc, char** argv)
         }
         const bool training = command == "train";
         const bool known = (option == "--data" && command != "watch") || (training && (option == "--epochs"
-            || option == "--gpus" || option == "--check" || option == "--measure" || option == "--order" || option == "--model"));
+            || option == "--gpus" || option == "--device" || option == "--check" || option == "--measure" || option == "--order" || option == "--model"));
         if (!known || i + 1 == args.size())
         {
             if (option == "--set" || option == "--skip-start")
@@ -1296,7 +1319,16 @@ int main(int argc, char** argv)
             return Usage();
         }
         const std::string value = args[++i];
-        if (option == "--epochs" || option == "--gpus")
+        if (option == "--device")
+        {
+            if (value != "cpu" && value != "gpu")
+            {
+                std::fprintf(stderr, "--device: invalid value \"%s\", cpu or gpu\n", value.c_str());
+                return Usage();
+            }
+            onCpu = value == "cpu";
+        }
+        else if (option == "--epochs" || option == "--gpus")
         {
             if (value.empty() || value.size() > 7 || value.find_first_not_of("0123456789") != std::string::npos || std::stoul(value) == 0
                 || (option == "--gpus" && value != "1" && value != "2"))
@@ -1348,7 +1380,7 @@ int main(int argc, char** argv)
             pnam::WriteAtomic(pnam::fs::absolute(modelPath), pnam::Json({ { "model", job.payload }, { "shapes", job.shapes } }).dump());
             return 0;
         }
-        Training trainer(job, pnam::fs::path(argv[0]).parent_path() / "loudness_input.wav", gpus);
+        Training trainer(job, pnam::fs::path(argv[0]).parent_path() / "loudness_input.wav", onCpu ? "cpu" : gpus);
         std::printf("%s: %zu captures, %zu validations, batch %zu, NY %zu\n", trainer.DeviceName().c_str(), job.train.size(),
             job.validation.size(), job.batch, job.frames);
 
@@ -1370,6 +1402,6 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "error: %s\n", e.what());
         if (started)
             pnam::Control::Failed(pnam::JobDir(path), e.what());
-        return dynamic_cast<const pnam::JobError*>(&e) ? 3 : 1;
+        return ExitCode(e);
     }
 }

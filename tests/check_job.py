@@ -80,11 +80,12 @@ def make_job(folder: Path) -> dict:
                               "spectral_weight": 0.0005}}}
 
 
-def run(exe, *args, timeout=None):
+def run(exe, *args, timeout=None, env=None):
     """Training on a software driver is slow: with the Mesa of Ubuntu 22.04, minutes instead of seconds."""
     timeout = timeout or (600 if args[:1] == ("train",) else 120)
     try:
-        return subprocess.run([exe, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        return subprocess.run([exe, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                              env=dict(os.environ, **(env or {})))
     except subprocess.TimeoutExpired as error:
         progress = Path(args[1], "progress.json") if len(args) > 1 else Path()
         raise SystemExit(f"{' '.join(map(str, args))}: not finished after {timeout} s\n{(error.stdout or b'')[-1000:]!r}\n"
@@ -623,8 +624,10 @@ def reading(exe, templates) -> Tests:
         file.write_text("{ not json", "utf-8")
         test("broken json", run(exe, "check", folder).returncode == 3)
         for args in ((), ("train",), ("check", folder, "--epochs", "3"), ("train", folder, "--epochs", "x"), ("train", folder, "--what", "1"),
-                     ("train", folder, "--gpus", "5"), ("train", folder, "--epochs")):
+                     ("train", folder, "--gpus", "5"), ("train", folder, "--epochs"), ("train", folder, "--device", "tpu"), ("bench", "--device")):
             test(f"wrong command {args[:1]}{args[2:]}", run(exe, *args).returncode == 2)
+        r = run(exe, "bench", env={"VK_DRIVER_FILES": "none.json", "VK_ICD_FILENAMES": "none.json", "PNAM_GPU": "1"})    # as without a card
+        test("no graphics card", r.returncode == 4 and "--device cpu" in r.stderr, (r.returncode, r.stderr[-300:]))
         file.write_text(json.dumps(dict(good, data=dict(good["data"], folder="gone"))), "utf-8")
         shown = watch(exe, folder)
         test("watch without the WAVs", "opening the job" in shown and "it/s" in shown, shown[-300:])
