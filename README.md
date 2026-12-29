@@ -66,9 +66,10 @@ validation, pause and resume. Steps whose gradient is not finite are skipped. An
 ## Without a terminal: bolt-gui (Windows)
 
 `bolt-gui.exe`, next to `bolt.exe`, does the same from a window: choose the folder of the captures (also a ParaNAM Trainer project) or two
-WAVs, or drop them on it, look at what Bolt found, train, pause and resume. It shows the ESR of every epoch, and at the end it can try whether the model is
-stable. It runs `bolt.exe` and reads its files, so what you start in one can be followed or resumed in the other. Closing the window can
-leave the training running. Only name, epochs, 16-bit and Full only are there: for the rest of the recipe edit `job.json`.
+WAVs, or drop them on it, look at what Bolt found, train, pause and resume. It shows the ESR of every epoch, and at the end it can try
+whether the model is stable. It runs `bolt.exe` and reads its files, so what you start in one can be followed or resumed in the other.
+Closing the window can leave the training running. "Start over" trains again from nothing, and keeps the training of before in a folder
+`previous-1`, `previous-2`... that can be opened too. Only name, epochs, 16-bit and Full only are there: for the rest of the recipe edit `job.json`.
 
 ## How fast is your card?
 

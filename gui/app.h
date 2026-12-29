@@ -51,7 +51,7 @@ private:
         std::vector<Point> history;
     };
 
-    void Open(const fs::path& path);
+    void Open(fs::path path);              // a copy: it may be our own folder, and Home() empties it
     void OpenPair();
     void Home();
     void ReadJob();
@@ -62,6 +62,7 @@ private:
     void Check();
     void Train();
     void Pause();
+    void StartOver();
     bool Training() const { return task == Task::Train || followed; }
 
     void DrawHome();
@@ -97,7 +98,7 @@ private:
     bool checked = false;
     std::string stability;
     int stable = -1;                    // -1: not tried
-    bool askReplace = false, askClose = false, closing = false;
+    bool askReplace = false, askOver = false, askClose = false, closing = false;
     std::chrono::steady_clock::time_point looked{};
 };
 }

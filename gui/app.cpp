@@ -193,7 +193,7 @@ void App::Dropped(const fs::path& path)
         message = "Not a folder, a job.json, a ParaNAM Trainer project or a WAV: " + Utf8(path);
 }
 
-void App::Open(const fs::path& path)
+void App::Open(fs::path path)
 {
     Home();
     folder = fs::absolute(path);
@@ -221,7 +221,8 @@ void App::ReadJob()
     if (!hasJob)
         return;
     const Json json = Parse(ReadShared(folder / "job.json"));
-    fromFolder = Text(At(json, "model"), "type") != "a2" || fs::exists(folder / "capture_project.json", error) || fs::exists(folder / "input.wav", error);
+    const std::string wavs = Text(At(json, "data"), "folder");    // elsewhere: a training put aside by StartOver()
+    fromFolder = (wavs.empty() || wavs == ".") && (Text(At(json, "model"), "type") != "a2" || fs::exists(folder / "capture_project.json", error) || fs::exists(folder / "input.wav", error));
     const Json &model = At(json, "model"), &data = At(json, "data"), &training = At(json, "training");
     job = Job();
     job.isStatic = Text(model, "type") == "a2";
@@ -366,6 +367,46 @@ void App::Pause()
         message = "Cannot write in the folder of the job: " + error.message();
     else
         pausing = true;
+}
+
+// The next training begins from nothing. What there was is not deleted: it goes in a folder of its own, with the job it came from
+void App::StartOver()
+{
+    message.clear();
+    if (JobLocked(folder))
+    {
+        message = "This job is being trained by another program";
+        return;
+    }
+    std::error_code error;
+    fs::path place;
+    for (int i = 1; place.empty() || fs::exists(place, error); i++)
+        place = folder / ("previous-" + std::to_string(i));
+    fs::create_directory(place, error);
+    if (!error)
+    {
+        // the same job one folder further in: opened from there, it still finds its WAVs
+        nlohmann::ordered_json old = nlohmann::ordered_json::parse(ReadShared(folder / "job.json"), nullptr, false);
+        if (old.is_object() && old.contains("data") && old["data"].is_object())
+        {
+            const auto data = old["data"].find("folder");
+            const std::string wavs = data != old["data"].end() && data->is_string() ? data->get<std::string>() : ".";
+            if (!FromUtf8(wavs).is_absolute())
+                old["data"]["folder"] = wavs == "." ? ".." : "../" + wavs;
+        }
+        std::ofstream(place / "job.json", std::ios::binary) << old.dump(1, ' ', false, Json::error_handler_t::replace) << "\n";
+    }
+    for (const char* file : { "checkpoint.bin", "progress.json", "model.nam", "model.pnam", "bolt-gui.log" })
+        if (std::error_code ignored; !error && fs::exists(folder / file, ignored))
+            fs::rename(folder / file, place / file, error);
+    const std::string kept = Utf8(place.filename()), problem = error ? error.message() : "";
+    const int asked = epochs;
+    Open(folder);
+    epochs = asked;
+    if (problem.empty())
+        notes = { "The training of before is in the folder " + kept + ". Train starts from nothing" };
+    else
+        message = "Not everything could be moved to " + kept + ": " + problem;
 }
 
 void App::Finished()
@@ -682,6 +723,12 @@ void App::DrawJob()
         if (ImGui::Button("Other settings...", { 0, Em(2.2f) }))
             askReplace = true, half = job.half, fullOnly = !job.lite;
     }
+    if (hasCheckpoint)
+    {
+        ImGui::SameLine();
+        if (ImGui::Button("Start over...", { 0, Em(2.2f) }))
+            askOver = true;
+    }
     ImGui::SameLine();
     if (ImGui::Button("Open the folder", { 0, Em(2.2f) }))
         ShowInFolder(folder / "job.json");
@@ -865,6 +912,8 @@ void App::DrawPopups()
 {
     if (askReplace)
         ImGui::OpenPopup("Other settings"), askReplace = false;
+    if (askOver)
+        ImGui::OpenPopup("Start over"), askOver = false;
     if (askClose)
         ImGui::OpenPopup("A training is running"), askClose = false;
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
@@ -883,6 +932,31 @@ void App::DrawPopups()
         if (ImGui::Button("Cancel"))
             ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
+    }
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, { 0.5f, 0.5f });
+    bool over = false, again = false;
+    if (ImGui::BeginPopupModal("Start over", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        ImGui::TextUnformatted("The next training will begin from nothing.\nThe model and the training of now are kept, in a folder inside this one.");
+        if (ImGui::Button("Same settings"))
+            over = true, ImGui::CloseCurrentPopup();
+        if (fromFolder)
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("Read the captures again..."))
+                over = again = true, ImGui::CloseCurrentPopup();
+            ImGui::SetItemTooltip("If they changed, or to choose other settings");
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel"))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (over)
+    {
+        StartOver();
+        if (again && message.empty())
+            askReplace = true, half = job.half, fullOnly = !job.lite;
     }
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, { 0.5f, 0.5f });
     if (ImGui::BeginPopupModal("A training is running", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
