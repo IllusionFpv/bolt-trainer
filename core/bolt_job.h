@@ -790,6 +790,9 @@ private:
         if (root.contains("linear_volume"))
             job.payload["extensions"] = { { "linear_volume", root.at("linear_volume") } };
 
+        job.inputs = InputCount(job.payload.at("config").at("params"));
+        AttachConditioner(job);
+
         // What resuming cannot change: the network with its inputs, always written the same way
         Json network = job.payload.at("config");
         for (Json& p : network["params"])
@@ -799,6 +802,8 @@ private:
         network["sample_rate"] = job.sampleRate;
         if (job.fastTanh)    // as for the static one
             network["activation"] = "Fasttanh";
+        if (const ModuleChoice* choice = ConditionerChoice(job.modules))
+            network["conditioner"] = choice->name;
         job.signature = Fingerprint(network);
     }
 

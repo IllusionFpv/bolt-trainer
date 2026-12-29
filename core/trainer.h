@@ -212,10 +212,12 @@ public:
         const Vector* weights[2] = {};
         Vector gradient[2];
         const auto t0 = std::chrono::steady_clock::now();
+        if (job.conditioner)
+            job.conditioner->Forward(capture.controls, conditioned);
         for (size_t side = 0; side < 2; side++)
             if (job.active[side])
             {
-                weights[side] = &job.branches[side].Forward(capture.controls);
+                weights[side] = job.conditioner ? &conditioned[side] : &job.branches[side].Forward(capture.controls);
                 gradient[side].resize(weights[side]->size());
             }
         conditioner += Micro(t0);
@@ -255,6 +257,8 @@ public:
             if (job.lossFactor != 1)
                 for (float& g : gradient[side])
                     g *= (float)job.lossFactor;
+            if (job.conditioner)
+                continue;
             perBranch[side] = branch.Backward(gradient[side]);
             conditioner += Micro(t2);
             for (size_t i = 0; i < branch.params.size(); i++)
@@ -263,6 +267,24 @@ public:
                 grads.push_back(&perBranch[side][i]);
                 rates.push_back(i == 0 ? audio : hyper);
             }
+        }
+
+        std::vector<Vector> shared;
+        if (job.conditioner)
+        {
+            const auto t2 = std::chrono::steady_clock::now();
+            shared = job.conditioner->Backward(capture.controls, gradient);
+            conditioner += Micro(t2);
+            std::vector<modules::ConditionerParameter>& own = job.conditioner->params;
+            bool match = shared.size() == own.size();
+            for (size_t i = 0; match && i < own.size(); i++)
+            {
+                match = shared[i].size() == own[i].values.size();
+                params.push_back(&own[i].values);
+                grads.push_back(&shared[i]);
+                rates.push_back(own[i].network ? audio : hyper);
+            }
+            Require(match, "the module in place of the hypernetwork gives a gradient of another size than its parameters");
         }
 
         if (gradients)
@@ -315,6 +337,15 @@ public:
         return !job.trainCheck.empty() && (done == 1 || done >= epochs || done % job.trainCheckEvery == 0);
     }
 
+    // The weights of a width at these controls; good until the next call
+    const Vector& Weights(size_t side, const Vector& controls)
+    {
+        if (!job.conditioner)
+            return job.branches[side].Forward(controls);
+        job.conditioner->Forward(controls, conditioned);
+        return conditioned[side];
+    }
+
     // offset: where the captures start among those of the data
     std::pair<double, double> MeanEsr(const std::vector<Capture>& captures, size_t offset, size_t only)
     {
@@ -336,7 +367,7 @@ public:
             {
                 if (!job.active[side] || (only < 2 && side != only))
                     continue;
-                const Vector& weights = job.branches[side].Forward(capture.controls);
+                const Vector& weights = Weights(side, capture.controls);
                 Vector outputs(job.batch * job.frames);
                 std::vector<size_t> starts(job.batch);
                 double error = 0;
@@ -401,6 +432,9 @@ public:
         out.Value((uint64_t)epoch);
         out.Value((uint64_t)updates);
         out.Value((uint64_t)adam.step);
+        if (job.conditioner)
+            for (const modules::ConditionerParameter& p : job.conditioner->params)
+                out.Floats(p.values);
         for (size_t side = 0; side < 2; side++)
         {
             for (const Vector& p : job.branches[side].params)
@@ -453,6 +487,12 @@ public:
         in.Value(applied);
         in.Value(steps);
         std::vector<size_t> sizes;
+        if (job.conditioner)
+            for (modules::ConditionerParameter& p : job.conditioner->params)
+            {
+                in.Floats(p.values, p.values.size());
+                sizes.push_back(p.values.size());
+            }
         for (size_t side = 0; side < 2; side++)
         {
             for (Vector& p : job.branches[side].params)
@@ -541,6 +581,13 @@ public:
     template <typename Measured>
     double OfBest(size_t side, const Measured& measure)
     {
+        if (job.conditioner)
+        {
+            const std::shared_ptr<modules::ConditionerModule> current = std::exchange(job.conditioner, JobConditioner(job, &best[0].chunk, &best[1].chunk));
+            const auto [lite, full] = measure();
+            job.conditioner = current;
+            return side ? full : lite;
+        }
         const std::vector<Vector> params = job.branches[side].params;
         float headScale = 0;
         Unpack(best[side].chunk, job.branches[side], headScale);
@@ -562,11 +609,12 @@ public:
         const Vector nominal = NominalControls(job.payload.at("config").value("params", Json::array()));
 
         for (size_t side = 0; side < 2; side++)
+            if (job.active[side] && esr[side] < lowest[side])
+                lowest[side] = esr[side];
+        for (size_t side = 0; side < 2 && !job.conditioner; side++)
         {
             if (!job.active[side])
                 continue;
-            if (esr[side] < lowest[side])
-                lowest[side] = esr[side];
             Branch& branch = job.branches[side];
             if (job.selection == Selection::Validation)
             {
@@ -588,9 +636,45 @@ public:
             best[side] = chosen;
             changed = true;
         }
+        if (job.conditioner)
+            changed = KeepTogether(esr, train, nominal);
         if (changed && (!job.active[0] || best[0].epoch) && (!job.active[1] || best[1].epoch))
             WriteModel(pnamPath);
         return changed;
+    }
+
+    // With a module in place of the hypernetwork the two widths share its parameters: both are of the same epoch, chosen on the Full (on the
+    // Lite if it is the only one). The other width is kept even if it is not trained: the module is made again from both
+    bool KeepTogether(const double (&esr)[2], const double (&train)[2], const Vector& nominal)
+    {
+        const size_t main = job.active[1] ? 1 : 0, other = 1 - main;
+        auto now = [&](size_t side) -> Best
+            { return { esr[side], epoch, job.conditioner->Export(side, job.headScale[side]), {}, train[side] }; };
+        auto measure = [&](size_t side, Best& of) { if (job.active[side]) of.level = Measure(side, Weights(side, nominal)); };
+        if (job.selection == Selection::Validation)
+        {
+            if (!(esr[main] < best[main].esr))
+                return false;
+            for (size_t side = 0; side < 2; side++)
+                measure(side, best[side] = now(side));
+            return true;
+        }
+        if (!std::isfinite(esr[main]) || !std::isfinite(train[main])
+            || !AddCandidate(candidates[main], now(main), job.selection, job.selectionAlpha))
+            return false;
+        candidates[other].push_back(now(other));
+        std::erase_if(candidates[other], [&](const Best& c)
+            { return std::none_of(candidates[main].begin(), candidates[main].end(), [&](const Best& kept) { return kept.epoch == c.epoch; }); });
+        for (size_t side = 0; side < 2; side++)
+            for (Best& c : candidates[side])
+                if (c.epoch == epoch)
+                    measure(side, c);
+        const uint64_t chosen = Select(candidates[main], job.selection, job.selectionAlpha).epoch;
+        if (chosen == best[main].epoch)
+            return false;
+        for (size_t side = 0; side < 2; side++)
+            best[side] = *std::find_if(candidates[side].begin(), candidates[side].end(), [&](const Best& c) { return c.epoch == chosen; });
+        return true;
     }
 
     bool OnCpu() const { return !gpu; }
@@ -664,6 +748,7 @@ protected:
     double lowest[2] = { INFINITY, INFINITY };     // ESR of the validations, whatever epoch was chosen
     Vector stimulus;
     double conditioner = 0, optimizer = 0;
+    Vector conditioned[2];    // the weights that the module gave
 
     // The step with the batch split: the two halves start together, exchange the norms of the spectral convergence, and the
     // gradients are summed

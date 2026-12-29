@@ -34,6 +34,22 @@ struct EvalNetwork
     float headScale = 0;
     int channels = 0;
     bool fastTanh = false;
+    size_t inputs = 0;    // numbers that come from the controls
+    std::shared_ptr<const modules::ConditionerModule> conditioner;    // in place of the branch
+    size_t side = 0;                                                  // of the module: 0 Lite, 1 Full
+
+    // More threads may call it together
+    Vector Weights(const Vector& controls) const
+    {
+        if (conditioner)
+        {
+            Vector both[2];
+            conditioner->Forward(controls, both);
+            return std::move(both[side]);
+        }
+        Branch own = branch;    // Forward() writes in it
+        return own.Forward(controls);
+    }
 };
 
 // Weights of an A2 in the .nam order, head scale included (Lite 1871, Full 12146)
@@ -139,8 +155,8 @@ inline EvalNetwork LoadNetwork(const Json& payload, const std::string& size)
     }
     else
     {
-        Require(architecture == "HyperWaveNet", "only A2 models (.pnam or .nam), not \"" + architecture + "\"");
-        sub = { { "config", payload.at("config") }, { "weight_offset", 0 }, { "weight_count", payload.at("weights").size() } };
+        Require(architecture == "HyperWaveNet" || ConditionerFor(architecture, payload), "only A2 models (.pnam or .nam), not \"" + architecture + "\"");
+        sub = { { "architecture", architecture }, { "config", payload.at("config") }, { "weight_offset", 0 }, { "weight_count", payload.at("weights").size() } };
     }
 
     // The A2 that wave.h computes, and nothing else
@@ -180,6 +196,20 @@ inline EvalNetwork LoadNetwork(const Json& payload, const std::string& size)
         return network;
     }
     sub["base_weight_count"] = WaveWeights(network.channels);
+    network.inputs = InputCount(config.at("params"));
+    if (const std::string kind = sub.value("architecture", "HyperWaveNet"); kind != "HyperWaveNet")
+    {
+        const std::optional<ModuleChoice> choice = ConditionerFor(kind, payload);
+        Require(choice.has_value(), "the network " + kind + ": this Bolt has no module for it");
+        const modules::ConditionerWidth width = WidthOf(sub, payload.at("weights"));
+        modules::ConditionerSource source;
+        network.side = network.channels == 8;
+        source.widths[network.side] = &width;
+        source.inputs = network.inputs;
+        network.headScale = width.weights[width.networkWeights];
+        network.conditioner = MakeConditioner(*choice, source);
+        return network;
+    }
 
     // Shapes of the hypernetwork's tensors: weights and biases of each layer
     size_t inputs = 0, outputs = 0;
@@ -471,9 +501,8 @@ inline int Evaluate(const EvalOptions& options)
             Result result;
             const Capture capture = LoadCapture(row.row, specs, rate, {});
             Require(!capture.input.empty(), row.file + ": no samples in the range to evaluate");
-            Branch branch = network.branch;    // Forward() writes in it
-            Require(branch.widths.empty() || capture.controls.size() == branch.widths.front(), row.file + ": other controls than the model's");
-            const Vector output = EvalOutput(branch.Forward(capture.controls), network, capture.input);
+            Require(capture.controls.size() == network.inputs, row.file + ": other controls than the model's");
+            const Vector output = EvalOutput(network.Weights(capture.controls), network, capture.input);
             const float* target = capture.target.data();
 
             double energy = 0, level = 0, error = 0;

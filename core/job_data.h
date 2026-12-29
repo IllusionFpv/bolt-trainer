@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -47,7 +48,7 @@ struct Capture
     double spectralScale = 1;       // times the weight of the MRSTFT
 };
 
-namespace modules { struct Module; }
+namespace modules { struct Module; class ConditionerModule; }
 
 // A module the job asks for, with a value for each of its options (core/modules.h)
 struct ModuleChoice
@@ -84,6 +85,9 @@ struct Job
     double normalization = 1;
     std::vector<std::pair<size_t, size_t>> inactive[2];    // base weights Adam must not touch
     Branch branches[2];      // Lite, Full
+    size_t inputs = 0;       // numbers that come from the controls
+    // A module in place of the hypernetwork: the branches are empty, and both widths come from its parameters (core/conditioner.h)
+    std::shared_ptr<modules::ConditionerModule> conditioner;
     float headScale[2];
     size_t batch = 16, frames = 8192, epochs = 100;
     double audioRate = 0.004, hyperRate = 0.001, decay = 0, clip = 0, mrstftWeight = 0;

@@ -73,6 +73,42 @@ module adds its own. Example to copy: [tests/modules/window_mse](../tests/module
 - **Silent captures have no energy to divide by.** `batch.muteWeight` is the weight in the job, `batch.medianPower` the median of the mean
   squares of the real captures: `muteWeight / medianPower` is what ParaNAM Trainer puts in front of the MSE there.
 
+## Another conditioner: `ConditionerModule`
+
+From the controls to the weights of the network, in place of the hypernetwork. Interface: [conditioner_module.h](conditioner_module.h). Example:
+[tests/modules/same_hypernet](../tests/modules/same_hypernet), Bolt's own hypernetwork through the hook (it takes the calculations from `core/`, a
+real module has its own). It works on the processor, once for each step, also when the training is on the card: **no kernels**.
+
+`Declared` has null for `makeLoss`, false for `replacesWaveform`, then the function that makes it and its `architecture`:
+
+```cpp
+inline const Module Declared = { "FiLM", "one line", false, {}, nullptr, false,
+    [](std::span<const double> values, const ConditionerSource& source) -> std::unique_ptr<ConditionerModule> { ... }, "FiLMA2" };
+```
+
+| | What the module does | What Bolt does |
+|---|---|---|
+| Constructor | reads the weights and the `config` of each width, fills `params`; throws if it cannot do that model | takes them from the model in the job, or from the `.pnam` to play |
+| `Forward()` | the weights of the network at these controls | the network, the loss, the validation, the loudness |
+| `Backward()` | from the gradient of the weights to that of `params` | clipping, Adam, learning rates, `checkpoint.bin`, resuming |
+| `Export()` | the weights of a width, as it read them | the `.pnam`, with its metadata |
+
+What to know:
+
+- **The job must ask for it** in `learning.bolt_modules`, `{"NAME": {}}`, and its template has the model of that network. Without the module, a
+  network that is not a `HyperWaveNet` is refused. One for each job, only for parametric models.
+- **The parameters are of both widths together**, so both are of the same epoch in the model, chosen on the Full (on the Lite if only
+  that is trained).
+- **`params` keep their number and their sizes.** `network` says which learning rate each one follows. They go into Adam in that order.
+- **`Export()` after the constructor gives back the same weights**, to the last bit, head scale and reserved parts included: Bolt makes the module again
+  from there to measure the best epoch.
+- **Nothing is kept from `Forward()` to `Backward()`:** more threads may call them together. `Backward()` gets the controls again.
+- **A width can be missing:** in a training there are always both, but the gradient of one that is not trained is empty; in `bolt eval` the
+  source may have only one.
+- **`architecture`** is what the networks of the model have in the `.pnam`. With it `bolt eval`, `stability` and `loudness` find the module by
+  themselves; a Bolt built without it refuses the model.
+- **The test** (`test.cpp`) compares `Backward()` with the derivative of a sum of the weights, in double, and checks `Export()`.
+
 Files of a module:
 
 | File | What |
@@ -88,7 +124,7 @@ For a module inside Bolt, also: a row in `modules/README.md` and `modules/OPTION
 
 ## Other kinds of module
 
-There is no interface yet for a filter after the network or another conditioner (FiLM): what each one needs is in [HOOKS.md](HOOKS.md). Do not write one inside a module before its hook is there.
+There is no interface yet for a filter after the network: what it needs is in [HOOKS.md](HOOKS.md). Do not write one inside a module before its hook is there.
 
 ## Checking
 

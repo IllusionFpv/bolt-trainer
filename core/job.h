@@ -19,6 +19,7 @@
 
 #include "job_data.h"
 #include "network.h"
+#include "conditioner.h"
 #include "loss.h"
 #include "modules.h"
 
@@ -134,6 +135,15 @@ inline std::vector<std::string> Positions(const Json& spec)
     for (const auto& [value, name] : found)
         names.push_back(name);
     return names;
+}
+
+// How many numbers Controls() makes
+inline size_t InputCount(const Json& specs)
+{
+    size_t count = 0;
+    for (const Json& spec : specs)
+        count += spec.value("type", "continuous") == "switch" ? Positions(spec).size() : 1;
+    return count;
 }
 
 inline Vector Controls(const Json& values, const Json& specs)
@@ -420,8 +430,7 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     Job job;
 
     job.isStatic = payload.at("architecture") == "SlimmableContainer";
-    Require(job.isStatic || (payload.at("architecture") == "ParametricSlimmableContainer" && tmpl.at("layout").empty()),
-        "only HyperA2 and static A2");
+    Require(job.isStatic || payload.at("architecture") == "ParametricSlimmableContainer", "only HyperA2 and static A2");
     if (samples != Samples::None)    // bolt watch only looks: it may be a training of ParaNAM Trainer itself
         RefuseUnsupported(spec, payload);
     job.waveform = learning.value("waveform_loss", "mse");
@@ -434,6 +443,11 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     }
     job.modules = ReadModules(wanted, job.isStatic, "bolt_modules",
         [](const std::string& where, const std::string& what) { Require(false, where + ": " + what); });
+    const bool conditioned = ConditionerChoice(job.modules);
+    if (!job.isStatic && !conditioned)
+        for (const Json& sub : payload.at("config").value("submodels", Json::array()))
+            Require(sub.value("architecture", "HyperWaveNet") == "HyperWaveNet",
+                "the network " + sub.value("architecture", "") + ": it takes a module in place of the hypernetwork (bolt_modules)");
     Require(job.waveform == "mse" || job.waveform == "dual_file_esr", "waveform_loss " + job.waveform + " (only mse, dual_file_esr and dual_file_esr_level)");
     job.preEmphasis = learning.value("dual_pre_emphasis", 0.85);
     job.floorDb = learning.value("dual_floor_db", 30.0);
@@ -472,6 +486,8 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     job.advanced = options;
     for (size_t i = 0; i < 2; i++)
     {
+        if (conditioned)
+            continue;
         if (!job.isStatic)
         {
             job.branches[i] = LoadBranch(payload, i, tmpl.at("shapes"), job.headScale[i]);
@@ -485,6 +501,9 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
                 Require(job.inactive[i].back().second <= job.branches[i].params[0].size(), "inactive_adam_spans");
             }
     }
+
+    job.inputs = InputCount(payload.at("config").value("params", Json::array()));
+    AttachConditioner(job);
 
     job.batch = preferences.at("batch_size");
     job.epochs = preferences.at("epochs");
@@ -575,7 +594,7 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
             Json row = common;
             row.update(item);
             Capture capture = LoadCapture(row, specs, rate, dataDir, &last);
-            Require(job.isStatic || capture.controls.size() == job.branches[0].widths.front(), "number of controls");
+            Require(job.isStatic || capture.controls.size() == job.inputs, "number of controls");
 
             if (training)
             {

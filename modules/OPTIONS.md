@@ -10,7 +10,7 @@ Who does what, and the hooks still to be made: [HOOKS.md](HOOKS.md).
 |---|---|---|
 | `waveform_loss` | `segment_esr` | a module: its hook is ready (HOOKS.md). The job asks for it in `learning.bolt_modules`, with `waveform_loss` at `mse` |
 | `trainable_ir_taps` | above 0 | a filter after the network (kernel in cpugrad: `trainable_fir.comp`): needs an interface, the export and a player that supports it |
-| FiLM (`hypernetwork_recipe`: `FiLMA2 Neural`, `FiLMA2 Linear`) | all | another conditioner (in cpugrad: `gpugrad/GpuConditioner.h`): needs an interface, the export |
+| FiLM (`hypernetwork_recipe`: `FiLMA2 Neural`, `FiLMA2 Linear`) | all, without its module | a module: its hook is ready (HOOKS.md). The job asks for it in `learning.bolt_modules` |
 
 ## Done as a module
 

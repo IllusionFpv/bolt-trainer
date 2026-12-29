@@ -74,6 +74,8 @@ void Picture(pnam::Screen& screen, pnam::Job& job)
     static const int dilations[] = { 1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239 };
     pnam::Screen::Net& net = screen.net;
     net.name = side ? "Full" : "Lite";
+    if (job.conditioner)
+        return;    // the views show the hypernetwork
 
     // .nam order: rechannel, then for each layer convolution, condition input and 1x1, then the head
     size_t at = channels;
@@ -153,7 +155,9 @@ std::vector<std::string> Recipe(const pnam::Job& job)
     auto every = [](double count, bool epochs) { return epochs && count == 1 ? "epoch" : std::format("{:g} {}", count, epochs ? "epochs" : "steps"); };
     std::vector<std::string> rows = { std::format("batch: {}   NY: {} samples   seed: {}", job.batch, job.frames, job.seed),
         "learning rate: " + rate(job.audioRate, job.audioGamma, every(job.audioStepSize, job.audioByEpoch)) };
-    if (!job.isStatic)
+    if (job.conditioner)
+        rows.push_back("rate of the module in place of the hypernetwork: " + rate(job.hyperRate, job.hyperGamma, every(job.hyperStepSize, job.hyperByEpoch)));
+    else if (!job.isStatic)
     {
         const size_t side = job.active[1] ? 1 : 0;
         std::string shape;
@@ -494,6 +498,9 @@ void Check(pnam::Job& job, Trainer& trainer, const pnam::fs::path& dir)
     }
 
     Vector params;
+    if (job.conditioner)
+        for (const pnam::modules::ConditionerParameter& p : job.conditioner->params)
+            params.insert(params.end(), p.values.begin(), p.values.end());
     for (size_t side = 0; side < 2; side++)
         for (const Vector& p : job.branches[side].params)
                 params.insert(params.end(), p.begin(), p.end());
@@ -504,6 +511,7 @@ void Check(pnam::Job& job, Trainer& trainer, const pnam::fs::path& dir)
 // Loads the weights of a .pnam of this job and prints loudness and gain of each width
 void Report(const pnam::Job& job, Trainer& trainer, const pnam::fs::path& path)
 {
+    pnam::Require(!job.conditioner, "--measure with a module in place of the hypernetwork (use bolt loudness)");
     pnam::Json payload = pnam::ReadJson(path);
     for (size_t side = 0; side < 2; side++)
     {
@@ -554,7 +562,7 @@ void Watch(const pnam::fs::path& dir)
 
         // the weights of the last finished epoch (if the file is half written, try again on the next round)
         const auto written = pnam::fs::last_write_time(checkpoint, error);
-        if (!error && written != loaded)
+        if (!error && written != loaded && !job.conditioner)    // only for the views
         {
             try
             {
@@ -746,7 +754,8 @@ int ModulesHelp(bool json)
                 options.push_back({ { "name", option.name }, { "min", option.low }, { "max", option.high }, { "default", option.standard },
                     { "unit", option.unit }, { "about", option.about } });
             all.push_back({ { "name", listed.name }, { "title", listed.module->title }, { "about", listed.module->about },
-                { "static", listed.module->forStatic }, { "replaces_waveform", listed.module->replacesWaveform }, { "options", options } });
+                { "static", listed.module->forStatic }, { "replaces_waveform", listed.module->replacesWaveform },
+                { "replaces_hypernetwork", listed.module->makeConditioner != nullptr }, { "options", options } });
         }
         std::printf("%s\n", pnam::Json({ { "version", 1 }, { "modules", all } }).dump().c_str());
         return 0;
@@ -756,7 +765,7 @@ int ModulesHelp(bool json)
     for (const pnam::ListedModule& listed : pnam::AllModules())
     {
         std::printf("\n%s: %s, %s%s%s\n", listed.name, listed.module->title, listed.module->about,
-            listed.module->replacesWaveform ? " (in place of the waveform loss)" : "", listed.module->forStatic ? "" : " (only for parametric models)");
+            listed.module->replacesWaveform ? " (in place of the waveform loss)" : listed.module->makeConditioner ? " (in place of the hypernetwork)" : "", listed.module->forStatic ? "" : " (only for parametric models)");
         for (const pnam::modules::Option& option : listed.module->options)
             std::printf("  %-34s  %-22s  default %-8s  %s\n", std::format("modules.{}.{}", listed.name, option.name).c_str(),
                 std::format("{:g} to {:g}{}{}", option.low, option.high, *option.unit ? " " : "", option.unit).c_str(),

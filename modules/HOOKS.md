@@ -11,7 +11,7 @@ Read from ParaNAM Trainer 0.11.0 (`38ee358`).
 | 1 | A term added to the loss: [loss_module.h](loss_module.h) | RMS level loss (`dual_file_esr_level`) | done |
 | 2 | A loss in place of the waveform loss | `segment_esr` | done; the module is to be written |
 | 3 | A filter after the network | `trainable_ir_taps` | to do |
-| 4 | Another conditioner in place of the hypernetwork | `FiLMA2 Neural`, `FiLMA2 Linear` | to do |
+| 4 | Another conditioner in place of the hypernetwork: [conditioner_module.h](conditioner_module.h) | `FiLMA2 Neural`, `FiLMA2 Linear` | done; the module is to be written |
 
 Every hook follows the rules of [README.md](README.md): with no module attached, same results to the last bit, same speed.
 
@@ -33,14 +33,13 @@ ParaNAM Trainer never uses it on parametric models.
 
 ### 4. Another conditioner
 
-FiLM makes the weights from the controls with an affine change of each channel, instead of the hypernetwork. Bolt computes the conditioner
-on the processor (`Branch` in `core/hypernet.h`), so a module needs no kernel. Needed:
+How it works: [AGENTS.md](AGENTS.md), "Another conditioner". Example: [tests/modules/same_hypernet](../tests/modules/same_hypernet).
+What FiLM needs is there. The definition to follow is `FilmBranch` and `Conditioner` in `paranam/fast_cpu_model.py`:
 
-- an interface with what `Branch` does: parameters and their initial values, controls to weights, gradient of the weights to
-  gradient of the parameters, which learning rate each group has;
-- one set of parameters for both networks: with FiLM the Lite is the first channels of the Full, so the two gradients are summed.
-  Bolt has two separate branches;
-- its layout in the job, in `checkpoint.bin` and in the `.pnam`, and the same in `bolt eval` and `stability`.
+- the base is that of the Full, the Lite is made of its first 3 channels: a single parameter for both, and in `Backward()` the gradient
+  of the Lite is added to that of the Full;
+- the anchor at the end of the weights is reserved, all zeros: it is not a parameter, but `Export()` writes it;
+- `architecture` is `FiLMA2`; neural or linear is in `config.film.conditioning` of each width.
 
 ## The names of the modules
 

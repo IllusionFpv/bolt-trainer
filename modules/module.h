@@ -8,6 +8,7 @@
 #include <span>
 #include <vector>
 
+#include "conditioner_module.h"
 #include "loss_module.h"
 
 namespace pnam::modules
@@ -29,7 +30,10 @@ struct Module
     const char* about;       // one line
     bool forStatic;          // also for static models (.nam)
     std::vector<Option> options;
-    std::unique_ptr<LossModule> (*makeLoss)(std::span<const double> values);    // the values are in the order of options
+    std::unique_ptr<LossModule> (*makeLoss)(std::span<const double> values);    // the values are in the order of options. Null: no loss
     bool replacesWaveform = false;    // the loss is in place of Bolt's waveform loss, not added to it: one for each job
+    // In place of the hypernetwork: one for each job. An exception = it cannot do this model. Null: no conditioner
+    std::unique_ptr<ConditionerModule> (*makeConditioner)(std::span<const double> values, const ConditionerSource& source) = nullptr;
+    const char* architecture = nullptr;    // that its networks have in the .pnam: bolt eval calls the module when it finds it
 };
 }

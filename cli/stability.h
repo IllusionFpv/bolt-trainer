@@ -167,8 +167,7 @@ inline int CheckStability(const StabilityOptions& options)
             Json values = Json::object();
             for (size_t i = 0; i < specs.size(); i++)
                 values[specs.at(i).at("name").get<std::string>()] = settings[at][i];
-            Branch branch = network.branch;    // Forward() writes in it
-            const Vector weights = branch.Forward(Controls(values, specs));
+            const Vector weights = network.Weights(Controls(values, specs));
             for (size_t s = 0; s < stimuli.size(); s++)
             {
                 float peak = 0;

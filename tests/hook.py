@@ -1,13 +1,15 @@
 # SPDX-FileCopyrightText: 2026 IllusionFpv
 # SPDX-License-Identifier: GPL-3.0-only
-"""A module in place of the waveform loss: tests/modules/window_mse computes the MSE of Bolt through the hook, so every training must be
-the same as without it, to the last bit. Needs Vulkan (not with --cpu) and a Bolt built with that folder:
+"""The modules in place of something of Bolt. tests/modules/window_mse computes the MSE of Bolt through the hook of the loss, and
+tests/modules/same_hypernet its hypernetwork through the hook of the conditioner: every training must be the same as without them, to the last bit. Needs Vulkan (not with --cpu) and a Bolt built with that folder:
 
   build.cmd BUILD tests\\modules        (or cmake -DBOLT_MODULES_DIR=tests/modules)
   python hook.py BUILD/bolt.exe [--cpu]    --cpu: on the processor"""
 
+import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import regression
@@ -20,6 +22,54 @@ EPOCHS = 2    # enough for two trainings to part; the software Vulkan of the CI 
 
 def train(exe, recipe):
     return regression.train(exe, recipe, EPOCHS)
+
+
+def conditioner(exe, say, cpu) -> None:
+    """The widths have the epoch of the Full, so only what does not depend on that is compared with the usual training."""
+    def run(folder, recipe, widths, *epochs):
+        folder.mkdir()
+        job = regression.pedal(folder)
+        job["training"].update(recipe)
+        job["model"]["widths"] = widths
+        (folder / "job.json").write_text(json.dumps(job), "utf-8")
+        regression.write_order(folder / "order.txt", job)
+        for n in epochs:
+            r = regression.run(exe, "train", folder, "--epochs", n, *(["--order", folder / "order.txt"] if len(epochs) == 1 else []), timeout=600)
+            if r.returncode:
+                return None, {}, r.stdout[-600:] + r.stderr[-600:]
+        e = regression.run(exe, "eval", folder / "model.pnam", folder, "--csv", folder / "e.csv", timeout=600)
+        table = (folder / "e.csv").read_text("utf-8") if e.returncode == 0 else e.stderr
+        return json.loads((folder / "progress.json").read_text("utf-8")), json.loads((folder / "model.pnam").read_text("utf-8")), table
+
+    def weights(model):
+        sub = model["config"].get("submodels", [{"weight_offset": 0}])[-1]    # the Full, or the only one
+        return model["weights"][sub["weight_offset"]:]
+
+    cases = [("Lite and Full", MSE, ["lite", "full"], "1"), ("only Full", MSE, ["full"], "1"), ("only Lite", MSE, ["lite"], "1"),
+             ("16-bit", dict(MSE, half_precision=True), ["lite", "full"], "1"), ("batch split on two", MSE, ["lite", "full"], "test")]
+    for name, recipe, widths, gpus in cases:
+        if cpu and (recipe.get("half_precision") or gpus == "test"):
+            continue
+        os.environ["PNAM_GPU"] = "cpu" if cpu else gpus
+        with tempfile.TemporaryDirectory() as tmp:
+            hooked = dict(recipe, modules={"same_hypernet": {}})
+            usual, model, table = run(Path(tmp) / "usual", recipe, widths, EPOCHS)
+            module, other, again = run(Path(tmp) / "module", hooked, widths, EPOCHS)
+            say(bool(usual and module) and usual["esr_history"] == module["esr_history"] and weights(model) == weights(other)
+                and table == again and other["metadata"]["training"]["modules"] == {"same_hypernet": {}}, f"conditioner, {name}: the same training", again)
+            if name == "Lite and Full":
+                told = other["metadata"]["training"] if module else {}
+                say(bool(module) and told["epoch_lite"] == told["epoch_full"], "conditioner: both widths from the same epoch", told)
+                # without --order: a resumed training would read it from the start
+                whole, one, error = run(Path(tmp) / "whole", hooked, widths, EPOCHS, EPOCHS)
+                parts, two, error = run(Path(tmp) / "parts", hooked, widths, 1, EPOCHS)
+                say(bool(whole and parts) and whole["esr_history"] == parts["esr_history"] and one["weights"] == two["weights"], "conditioner: stopped and resumed", error)
+                file = Path(tmp) / "usual" / "job.json"
+                job = json.loads(file.read_text("utf-8"))
+                job["training"]["modules"] = {"same_hypernet": {}}
+                file.write_text(json.dumps(job), "utf-8")
+                r = regression.run(exe, "train", file.parent, "--epochs", EPOCHS + 1, timeout=600)
+                say(r.returncode == 3 and "another network" in r.stderr, "conditioner: not on the checkpoint of the hypernetwork", r.stdout[-300:] + r.stderr)
 
 
 def main() -> int:
@@ -50,6 +100,7 @@ def main() -> int:
     dual = next(c["loss"] for c in CASES.values() if c["loss"]["waveform"] == "dual_file_esr")
     progress, _, output = train(exe, through({"loss": dual}))
     say(progress is None and "must ask for mse" in output, "not with dual_file_esr", output[-600:])
+    conditioner(exe, say, cpu)
     return failed != 0
 
 

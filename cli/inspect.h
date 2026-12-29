@@ -121,6 +121,7 @@ inline int InspectHypernetwork(const HypernetworkOptions& options)
     const std::string size = PlayedSize(payload);
     Require(!IsStaticModel(payload), "a static model has no hypernetwork");
     const EvalNetwork network = LoadNetwork(payload, size);
+    Require(!network.conditioner, "this model has no hypernetwork: a module is in its place");
     const Json specs = ModelControls(payload);
     Json hypernet = payload.at("config");
     if (hypernet.contains("submodels"))
@@ -339,8 +340,8 @@ inline int MeasureLoudness(const LoudnessOptions& options)
         std::map<std::string, Level> levels;
         for (const std::string& size : sizes)
         {
-            EvalNetwork network = LoadNetwork(payload, size);
-            const Vector weights = network.branch.Forward(NominalControls(specs));
+            const EvalNetwork network = LoadNetwork(payload, size);
+            const Vector weights = network.Weights(NominalControls(specs));
             levels[size] = Measure(stimulus, [&](const Vector& x) { return EvalOutput(weights, network, x); });
         }
 
