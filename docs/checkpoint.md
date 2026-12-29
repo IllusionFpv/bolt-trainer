@@ -34,6 +34,9 @@ each layer, with the shapes of `shapes` in `fast-cpu-template.json`. They are in
 not trained (`a2_flavor`) has its parameters in 8 all the same, but nothing in 9. A static model has one parameter for each width: the weights
 of the network and, with a filter after it, those of the filter.
 
+The anchor of the hypernetwork is not trained, so it is not among these: Bolt takes it from the model in `fast-cpu-template.json`. The template must be
+the one the training started with.
+
 **The weights of the best model** are a single list: the network, the head scale, the hypernetwork, its anchor. It is the part of the
 `weights` of the `.pnam` that belongs to that width. For a static model: the network, the filter, then the head scale **of the template**, not
 that of the `.nam`, which has the level of the capture in it.

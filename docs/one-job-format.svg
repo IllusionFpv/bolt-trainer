@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 902" width="1200" height="902" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">One job format for Bolt: today and the proposal</title>
+<desc id="d">Today Bolt has two readers, one for job.json and one that translates the files of ParaNAM Trainer. In the proposal ParaNAM Trainer writes job.json and Bolt has one reader. The engine is the same.</desc>
+<defs><marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1b1f24"/></marker></defs>
+<rect width="1200" height="902" fill="#ffffff"/>
+<text x="30" y="44" font-size="22" font-weight="700" fill="#1b1f24">Today</text><text x="30" y="68" font-size="14.5" fill="#57606a">Two kinds of job: Bolt translates ParaNAM Trainer's settings</text>
+<rect x="30" y="312" width="540" height="262" rx="12" fill="#f5f9fe" stroke="#1f5fa8" stroke-width="1.5"/><text x="44" y="336" font-size="15" font-weight="700" fill="#1f5fa8">Bolt</text>
+<rect x="48.0" y="92" width="230" height="46" rx="7" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<text x="163" y="120.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">studio, bolt new</text>
+<rect x="322.0" y="92" width="230" height="46" rx="7" fill="#fff0e0" stroke="#c25e00" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="437" y="120.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">ParaNAM Trainer</text>
+<rect x="48.0" y="212" width="230" height="62" rx="7" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<text x="163" y="248.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">job.json</text>
+<rect x="322.0" y="212" width="230" height="62" rx="7" fill="#fff0e0" stroke="#c25e00" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="437" y="238.5" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">spec.json</text>
+<text x="437" y="257.5" text-anchor="middle" font-size="13.5" fill="#1b1f24">+ fast-cpu-template.json</text>
+<rect x="48.0" y="346" width="230" height="84" rx="7" fill="#e3eefb" stroke="#1f5fa8" stroke-width="2"/>
+<text x="163" y="383.5" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">Reader 1</text>
+<text x="163" y="402.5" text-anchor="middle" font-size="13.5" fill="#1b1f24">unknown key: error</text>
+<rect x="322.0" y="346" width="230" height="84" rx="7" fill="#fff0e0" stroke="#c25e00" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="437" y="374.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">Reader 2: translation</text>
+<text x="437" y="393.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">unknown setting:</text>
+<text x="437" y="412.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">named and left out</text>
+<rect x="48.0" y="486" width="504" height="62" rx="7" fill="#e3eefb" stroke="#1f5fa8" stroke-width="2"/>
+<text x="300" y="512.5" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">One engine</text>
+<text x="300" y="531.5" text-anchor="middle" font-size="13.5" fill="#1b1f24">graphics card or processor</text>
+<rect x="48.0" y="622" width="230" height="84" rx="7" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<text x="163" y="650.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">model.pnam</text>
+<text x="163" y="669.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">checkpoint.bin</text>
+<text x="163" y="688.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">progress.json</text>
+<rect x="322.0" y="622" width="230" height="84" rx="7" fill="#fff0e0" stroke="#c25e00" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="437" y="650.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24" textLength="214" lengthAdjust="spacingAndGlyphs">member-0/model_parametric.pnam</text>
+<text x="437" y="669.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">pnam-resume.bin, resume-0.json</text>
+<text x="437" y="688.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">progress.json</text>
+<polyline points="163,138 163,208" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="163,274 163,342" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="163,430 163,482" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="163,548 163,618" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="437,138 437,208" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="437,274 437,342" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="437,430 437,482" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="437,548 437,618" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<rect x="48.0" y="766" width="230" height="46" rx="7" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<text x="163" y="794.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">studio</text>
+<rect x="322.0" y="766" width="230" height="66" rx="7" fill="#fff0e0" stroke="#c25e00" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="437" y="794.5" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">ParaNAM Trainer</text>
+<text x="437" y="813.5" text-anchor="middle" font-size="13.5" fill="#1b1f24">reads its own names</text>
+<polyline points="163,706 163,762" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="437,706 437,762" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<line x1="600" y1="24" x2="600" y2="850" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="630" y="44" font-size="22" font-weight="700" fill="#1b1f24">Proposal</text><text x="630" y="68" font-size="14.5" fill="#57606a">One kind of job: ParaNAM Trainer translates its own settings</text>
+<rect x="630" y="312" width="540" height="262" rx="12" fill="#f5f9fe" stroke="#1f5fa8" stroke-width="1.5"/><text x="644" y="336" font-size="15" font-weight="700" fill="#1f5fa8">Bolt</text>
+<rect x="648.0" y="92" width="230" height="46" rx="7" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<text x="763" y="120.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">studio, bolt new</text>
+<rect x="922.0" y="92" width="230" height="66" rx="7" fill="#fff0e0" stroke="#c25e00" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="1037" y="120.5" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">ParaNAM Trainer</text>
+<text x="1037" y="139.5" text-anchor="middle" font-size="13.5" fill="#1b1f24">+ translation</text>
+<rect x="785.0" y="212" width="230" height="62" rx="7" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<text x="900" y="248.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">job.json</text>
+<polyline points="763,138 763,185 850,185 850,208" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="1037,158 1037,185 950,185 950,208" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<rect x="648.0" y="346" width="504" height="84" rx="7" fill="#e3eefb" stroke="#1f5fa8" stroke-width="2"/>
+<text x="900" y="383.5" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">One reader</text>
+<text x="900" y="402.5" text-anchor="middle" font-size="13.5" fill="#1b1f24">unknown key: error, for everyone</text>
+<rect x="648.0" y="486" width="504" height="62" rx="7" fill="#e3eefb" stroke="#1f5fa8" stroke-width="2"/>
+<text x="900" y="512.5" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">One engine</text>
+<text x="900" y="531.5" text-anchor="middle" font-size="13.5" fill="#1b1f24">graphics card or processor: nothing changes here</text>
+<rect x="648.0" y="622" width="504" height="84" rx="7" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<text x="900" y="650.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">model.pnam</text>
+<text x="900" y="669.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">checkpoint.bin</text>
+<text x="900" y="688.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">progress.json</text>
+<rect x="648.0" y="766" width="230" height="46" rx="7" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<text x="763" y="794.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">studio</text>
+<rect x="922.0" y="766" width="230" height="84" rx="7" fill="#fff0e0" stroke="#c25e00" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="1037" y="794.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">ParaNAM Trainer</text>
+<text x="1037" y="813.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">reads Bolt's names,</text>
+<text x="1037" y="832.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">adds its own metadata</text>
+<polyline points="763,706 763,762" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="1037,706 1037,762" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="900,274 900,342" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="900,430 900,482" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<polyline points="900,548 900,618" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
+<rect x="30" y="866" width="26" height="16" rx="3" fill="#fff0e0" stroke="#c25e00" stroke-width="2" stroke-dasharray="7 4"/><text x="66" y="879" font-size="13.5" fill="#1b1f24">dashed, orange: only for ParaNAM Trainer</text>
+<rect x="376" y="866" width="26" height="16" rx="3" fill="#e3eefb" stroke="#1f5fa8" stroke-width="2"/><text x="412" y="879" font-size="13.5" fill="#1b1f24">solid, blue: Bolt</text>
+</svg>
