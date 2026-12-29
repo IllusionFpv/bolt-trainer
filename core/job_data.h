@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 IllusionFpv
+// SPDX-License-Identifier: GPL-3.0-only
+// What a training needs to know: the captures and the recipe. Filled by the readers of the jobs (job.h, bolt_job.h).
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "json.hpp"
+
+#include "hypernet.h"
+
+namespace pnam
+{
+using Json = nlohmann::json;
+namespace fs = std::filesystem;
+
+inline Json ReadJson(const fs::path& path)
+{
+    std::ifstream file(path);
+    if (!file)
+        throw std::runtime_error("cannot read: " + path.string());
+    return Json::parse(file);
+}
+
+inline void Require(bool condition, const std::string& what)
+{
+    if (!condition)
+        throw std::runtime_error("not supported: " + what);
+}
+
+struct Capture
+{
+    fs::path inputPath;
+    Vector input, target;    // already trimmed and aligned
+    Vector controls;
+    double mseScale = 1;     // times 2/(samples in the batch): the waveform error
+    double emphScale = 0;    // ESR: the weight of the pre-emphasized error (0 = MSE)
+    bool synthetic = false;
+};
+
+struct Job
+{
+    // Bolt's job (job.json): its own output file names; false = ParaNAM Trainer's job, with the files its followers look for
+    bool native = false;
+    // Fingerprints of network and controls, and of the validations: resuming compares them with the checkpoint (0 = unknown)
+    uint64_t signature = 0, validationSignature = 0;
+    std::vector<Capture> train, validation;
+    Json payload;            // the model with the initial weights, for the .pnam
+    Json shapes;             // hypernetwork tensors of each network
+    bool active[2] = { true, true };    // [Lite, Full]: which ones are trained and exported
+    Json metadata;           // spec.model.metadata
+    Json advanced;           // the recipe, as written in the job (for the model's metadata)
+    int sampleRate = 48000;
+    // Static (.nam): one capture, Full and Lite with their own weights, output brought to -18 dBFS, learning rate decaying every epoch
+    bool isStatic = false;
+    double normalization = 1;
+    std::vector<std::pair<size_t, size_t>> inactive[2];    // base weights Adam must not touch
+    Branch branches[2];      // Lite, Full
+    float headScale[2];
+    size_t batch = 16, frames = 8192, epochs = 100;
+    double audioRate = 0.004, hyperRate = 0.001, decay = 0, clip = 0, mrstftWeight = 0;
+    bool spectralConvergence = true;    // in the MRSTFT, besides the log magnitude
+    double audioGamma = 1, hyperGamma = 1;    // learning rate decay, every stepSize updates
+    double audioStepSize = 1, hyperStepSize = 1;    // may be fractional
+    std::string waveform = "mse";
+    double preEmphasis = 0.85, rawWeight = 1, floorDb = 30, lossScale = 1;    // dual_file_esr only
+    double levelExponent = 0;    // weight of each capture for its level (0 = none)
+    bool muteReference = false;  // synthetic silent captures count as if they were at -18 dBFS
+    uint32_t seed = 938;
+    bool half = false;    // 16-bit activations and layer gradients
+};
+}

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
-// The training job (Job), the WAV captures and the reader for the job of ParaNAM Trainer's native worker (spec.json +
+// The WAV captures and the reader for the job of ParaNAM Trainer's native worker (spec.json +
 // fast-cpu-template.json, as written by virtualforge's scripts/train_pc/vulkan_job.py). Bolt's own job.json is in bolt_job.h.
 // What we cannot do is rejected, not ignored.
 #pragma once
@@ -17,29 +17,11 @@
 #include <string>
 #include <vector>
 
-#include "json.hpp"
-
-#include "hypernet.h"
+#include "job_data.h"
+#include "loss.h"
 
 namespace pnam
 {
-using Json = nlohmann::json;
-namespace fs = std::filesystem;
-
-inline Json ReadJson(const fs::path& path)
-{
-    std::ifstream file(path);
-    if (!file)
-        throw std::runtime_error("cannot read: " + path.string());
-    return Json::parse(file);
-}
-
-inline void Require(bool condition, const std::string& what)
-{
-    if (!condition)
-        throw std::runtime_error("not supported: " + what);
-}
-
 // Format and length of a WAV without reading its samples
 struct WavInfo
 {
@@ -136,48 +118,6 @@ inline Vector ReadWav(const fs::path& path, int rate)
     }
     throw std::runtime_error("WAV without data: " + path.string());
 }
-
-struct Capture
-{
-    fs::path inputPath;
-    Vector input, target;    // already trimmed and aligned
-    Vector controls;
-    double mseScale = 1;     // times 2/(samples in the batch): the waveform error
-    double emphScale = 0;    // ESR: the weight of the pre-emphasized error (0 = MSE)
-    bool synthetic = false;
-};
-
-struct Job
-{
-    // Bolt's job (job.json): its own output file names; false = ParaNAM Trainer's job, with the files its followers look for
-    bool native = false;
-    // Fingerprints of network and controls, and of the validations: resuming compares them with the checkpoint (0 = unknown)
-    uint64_t signature = 0, validationSignature = 0;
-    std::vector<Capture> train, validation;
-    Json payload;            // the model with the initial weights, for the .pnam
-    Json shapes;             // hypernetwork tensors of each network
-    bool active[2] = { true, true };    // [Lite, Full]: which ones are trained and exported
-    Json metadata;           // spec.model.metadata
-    Json advanced;           // the recipe, as written in the job (for the model's metadata)
-    int sampleRate = 48000;
-    // Static (.nam): one capture, Full and Lite with their own weights, output brought to -18 dBFS, learning rate decaying every epoch
-    bool isStatic = false;
-    double normalization = 1;
-    std::vector<std::pair<size_t, size_t>> inactive[2];    // base weights Adam must not touch
-    Branch branches[2];      // Lite, Full
-    float headScale[2];
-    size_t batch = 16, frames = 8192, epochs = 100;
-    double audioRate = 0.004, hyperRate = 0.001, decay = 0, clip = 0, mrstftWeight = 0;
-    bool spectralConvergence = true;    // in the MRSTFT, besides the log magnitude
-    double audioGamma = 1, hyperGamma = 1;    // learning rate decay, every stepSize updates
-    double audioStepSize = 1, hyperStepSize = 1;    // may be fractional
-    std::string waveform = "mse";
-    double preEmphasis = 0.85, rawWeight = 1, floorDb = 30, lossScale = 1;    // dual_file_esr only
-    double levelExponent = 0;    // weight of each capture for its level (0 = none)
-    bool muteReference = false;  // synthetic silent captures count as if they were at -18 dBFS
-    uint32_t seed = 938;
-    bool half = false;    // 16-bit activations and layer gradients
-};
 
 // The positions of a switch, in order: "options" (as the .pnam writes them) or "enum_names"
 inline std::vector<std::string> Positions(const Json& spec)
@@ -339,69 +279,6 @@ inline Branch LoadBranch(const Json& payload, size_t index, const Json& shapes, 
     }
     Require(branch.Positions() == branch.anchor.size(), "hypernetwork outputs do not match the targets");
     return branch;
-}
-
-// Like the worker's file_energies + waveform_gradient: each real capture divided by its energy (whole and
-// pre-emphasized), with a floor at floor_db below the median; synthetic silent captures stay unweighted MSE
-inline void DualFileEsr(Job& job)
-{
-    const float pre = (float)job.preEmphasis;
-    std::vector<std::pair<double, double>> energies(job.train.size());
-    std::vector<double> raw;
-
-    for (size_t c = 0; c < job.train.size(); c++)
-    {
-        if (job.train[c].synthetic)
-            continue;
-        const Vector& y = job.train[c].target;
-        double total = 0, emphasized = 0;
-        for (float value : y)
-            total += (double)value * value;
-        for (size_t i = 1; i < y.size(); i++)
-        {
-            const float value = y[i] - pre * y[i - 1];
-            emphasized += (double)value * value;
-        }
-        energies[c] = { total / (double)y.size(), emphasized / (double)(y.size() - 1) };
-        Require(energies[c].first > 0 && energies[c].second > 0, "dual_file_esr: a real capture is silent");
-        raw.push_back(energies[c].first);
-    }
-    std::sort(raw.begin(), raw.end());
-    Require(!raw.empty(), "dual_file_esr without real captures");
-    const double floor = raw[(raw.size() - 1) / 2] * std::pow(10.0, -job.floorDb / 10.0);
-
-    for (size_t c = 0; c < job.train.size(); c++)
-    {
-        Capture& capture = job.train[c];
-        if (capture.synthetic)
-        {
-            capture.mseScale = 1;
-            continue;
-        }
-        const double lift = std::max(1.0, floor / energies[c].first);
-        const double scale = capture.mseScale * job.lossScale;
-        capture.mseScale = job.rawWeight * scale / (energies[c].first * lift);
-        capture.emphScale = scale / (energies[c].second * lift);
-    }
-}
-
-// The loss weights of each training capture, once the data is loaded
-inline void WeighCaptures(Job& job)
-{
-    if (job.levelExponent != 0)
-        for (Capture& capture : job.train)
-        {
-            double total = 0;
-            for (float value : capture.target)
-                total += (double)value * value;
-            total /= (double)capture.target.size();
-            const double reference = std::pow(10.0, -1.8);
-            if (capture.synthetic && job.muteReference)
-                total = reference;
-            capture.mseScale = std::pow(reference / std::max(total, std::pow(10.0, -5.8)), job.levelExponent / 2);
-        }
-    if (job.waveform == "dual_file_esr")
-        DualFileEsr(job);
 }
 
 // Static: the capture brought to -18 dBFS, so that the learning rate suits any level. BuildNam() puts the level back
