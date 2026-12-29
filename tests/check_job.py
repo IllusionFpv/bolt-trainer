@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 RATE = 48000
@@ -1015,6 +1016,37 @@ def occupied(exe, test, folder, job) -> None:
     command.unlink(missing_ok=True)
 
 
+def held(exe, test) -> None:
+    """Another program that keeps opening the files: on Windows a file held open cannot be replaced."""
+    def one(name):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, over = Path(tmp) / "job", threading.Event()
+            (folder / "job.json").write_text(json.dumps(make_job(folder)), "utf-8")
+
+            def hold():
+                while not over.is_set():
+                    try:
+                        with open(folder / name, "rb"):
+                            time.sleep(0.03)
+                    except OSError:
+                        pass
+                    time.sleep(0.01)
+            thread = threading.Thread(target=hold)
+            thread.start()
+            try:
+                r = run(exe, "train", folder)
+            finally:
+                over.set()
+                thread.join()
+            p = json.loads((folder / "progress.json").read_text("utf-8"))
+            return r.returncode == 0 and p.get("status") == "completed" and p.get("completed_epoch") == 2, (r.returncode, r.stderr[-300:], p.get("status"))
+
+    names = ("progress.json", "checkpoint.bin", "model.pnam")
+    with ThreadPoolExecutor(len(names)) as pool:
+        for name, (good, detail) in zip(names, pool.map(one, names)):
+            test(f"{name} held open now and then", good, detail)
+
+
 def training(exe, short=False) -> Tests:
     test = Tests(live=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -1042,6 +1074,7 @@ def training(exe, short=False) -> Tests:
         shown = watch(exe, folder, until=b"spectral convergence", size="120x50", info="1")
         test("info: the recipe", all(w in shown for w in (f"uniform weights: {uniform}", "batch: 4", "learning rate: ", "hypernetwork: ", "rank: ",
              "weight decay: ", "loss: ")), shown[-1500:])
+        held(exe, test)
         if short:
             return test
         best = p["best_esr"]

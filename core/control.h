@@ -74,19 +74,20 @@ public:
         progress["resume_available"] = true;
     }
 
-    // A reader may be holding the file open: a progress update that cannot be written must not stop the training
+    // A reader may be holding the file open: a progress update that cannot be written must not stop the training. While it runs it is
+    // not tried again either, the next one comes soon; the last word (completed, paused, stopped) is
     void Write(const Json& changes)
     {
         progress.update(changes);
         progress["elapsed"] = Elapsed();
-        Save("progress.json", progress);
+        Save("progress.json", progress, std::chrono::seconds(progress.value("status", "") == "running" ? 0 : 5));
     }
 
-    void Save(const std::string& name, const Json& value) const
+    void Save(const std::string& name, const Json& value, std::chrono::milliseconds patience = std::chrono::seconds(5)) const
     {
         try
         {
-            WriteAtomic(dir / name, value.dump());
+            WriteAtomic(dir / name, value.dump(), patience);
         }
         catch (const std::exception&)
         {
