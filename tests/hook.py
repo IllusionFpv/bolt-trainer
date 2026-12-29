@@ -5,7 +5,7 @@ tests/modules/same_hypernet its hypernetwork through the hook of the conditioner
 tests/modules/echo is a filter after the network: it must find the echo that is in the capture. Needs Vulkan (not with --cpu) and a Bolt built with that folder:
 
   build.cmd BUILD tests\\modules        (or cmake -DBOLT_MODULES_DIR=tests/modules)
-  python hook.py BUILD/bolt.exe [--cpu]    --cpu: on the processor"""
+  python hook.py BUILD/bolt.exe [--cpu] [--only loss|conditioner|filter]    --cpu: on the processor"""
 
 import csv
 import json
@@ -159,16 +159,7 @@ def after_network(exe, say, cpu) -> None:
                 (same and last(same), found["esr_history"][0]["full"], output[-300:]))
 
 
-def main() -> int:
-    if len(sys.argv) < 2:
-        raise SystemExit(__doc__)
-    exe, failed, cpu = str(Path(sys.argv[1]).resolve()), 0, "--cpu" in sys.argv[2:]
-
-    def say(good, name, detail=""):
-        nonlocal failed
-        failed += not good
-        print(f"{'ok  ' if good else 'FAIL'}  {name}" + ("" if good else f"\n{detail}"))
-
+def waveform(exe, say, cpu) -> None:
     def through(recipe, scale=1):
         return dict(recipe, modules={**recipe.get("modules", {}), "window_mse": {"scale": scale}})
 
@@ -187,8 +178,23 @@ def main() -> int:
     dual = next(c["loss"] for c in CASES.values() if c["loss"]["waveform"] == "dual_file_esr")
     progress, _, output = train(exe, through({"loss": dual}))
     say(progress is None and "must ask for mse" in output, "not with dual_file_esr", output[-600:])
-    conditioner(exe, say, cpu)
-    after_network(exe, say, cpu)
+
+def main() -> int:
+    options = sys.argv[2:]
+    parts = {"loss": waveform, "conditioner": conditioner, "filter": after_network}
+    only = options[options.index("--only") + 1:][:1] if "--only" in options else list(parts)
+    if len(sys.argv) < 2 or not only or only[0] not in parts:
+        raise SystemExit(__doc__)
+    exe, failed, cpu = str(Path(sys.argv[1]).resolve()), 0, "--cpu" in options
+
+    def say(good, name, detail=""):
+        nonlocal failed
+        failed += not good
+        print(f"{'ok  ' if good else 'FAIL'}  {name}" + ("" if good else f"\n{detail}"), flush=True)
+
+    for name in only:
+        os.environ["PNAM_GPU"] = "cpu" if cpu else "1"
+        parts[name](exe, say, cpu)
     return failed != 0
 
 

@@ -156,7 +156,7 @@ What each function of ParaNAM Trainer needs is in [HOOKS.md](HOOKS.md). If somet
 build.cmd BUILD [MODULES_FOLDER]                    (Linux: cmake, see README.md)
 BUILD/bolt.exe help modules                         is it there?
 BUILD/NAME_test                                     the gradient; needs a GPU or a software Vulkan
-python tests/hook.py BUILD/bolt.exe [--cpu]         only for changes to the hook; build with the folder tests\modules
+python tests/hook.py BUILD/bolt.exe [--cpu] [--only PART]    only for changes to the hook; build with the folder tests\modules
 python tests/check_job.py BUILD/bolt.exe            then with --new, then with --train
 python tests/regression.py BUILD/bolt.exe --exact   the old cases must be at 0.00% on the machine of the reference, within 1% elsewhere
 BUILD/bolt.exe bench                                before and after, on the same card with nothing else running

@@ -1160,8 +1160,11 @@ def outside(folder: Path) -> tuple:
     return out + rest, out
 
 
-def choosing(exe, test) -> None:
-    """checkpoint_method, checkpoint_alpha and train_esr_every of ParaNAM Trainer: the epoch chosen is the one its rules give."""
+def choosing(exe, test, software=False) -> None:
+    """checkpoint_method, checkpoint_alpha and train_esr_every of ParaNAM Trainer: the epoch chosen is the one its rules give.
+
+    On Mesa's software driver the last digits change with the memory addresses, so also when a training is stopped and resumed: there the
+    resumed one must follow the rule, and only one rule is tried, because it is slow. The CI asks for the same bits on the processor."""
     def train(folder, spec, epochs=12):
         (folder / "spec.json").write_text(json.dumps(spec), "utf-8")
         r = run(exe, "train", folder, "--epochs", epochs)
@@ -1180,11 +1183,14 @@ def choosing(exe, test) -> None:
             folder = Path(tmp) / f"{method} {alpha}"
             spec, _ = paranam_job(exe, folder, checkpoint_method=method, checkpoint_alpha=alpha)
             r, progress, whole = train(folder, spec)
-            told = whole.get("metadata", {}).get("training", {})
-            good = r.returncode == 0 and told["checkpoint_method"] == method
-            for side in ("full", "lite"):
-                val, held_out, epoch = expected(progress["esr_history"], side, method, alpha) if good else (0, 0, 0)
-                good = good and (told["validation_esr_" + side], told["train_esr_" + side], told["epoch_" + side]) == (val, held_out, epoch)
+
+            def follows(r, progress, model):
+                told = model.get("metadata", {}).get("training", {})
+                return r.returncode == 0 and told["checkpoint_method"] == method and all(
+                    (told["validation_esr_" + side], told["train_esr_" + side], told["epoch_" + side]) == expected(progress["esr_history"], side, method, alpha)
+                    for side in ("full", "lite"))
+
+            good, told = follows(r, progress, whole), whole.get("metadata", {}).get("training", {})
             test(f"best model, {method} {alpha}: the epoch of ParaNAM's rule", good, (told, progress.get("esr_history"), r.stderr))
             test(f"best model, {method} {alpha}: progress.json", good and progress["best_esr"] == min(e["full"] for e in progress["esr_history"])
                  and progress["best_train_esr"] == min(e["train_full"] for e in progress["esr_history"]), progress)
@@ -1198,9 +1204,13 @@ def choosing(exe, test) -> None:
             test(f"checkpoint written by another program, {method} {alpha}: the choice can be left out only with validation",
                  "Resumed from epoch 7" in r.stdout if method == "validation" else r.returncode == 3 and "checkpoint_method" in r.stderr, r.stdout[-300:] + r.stderr)
             (folder / "pnam-resume.bin").write_bytes(written)
-            r, _, parts = train(folder, spec)
-            test(f"best model, {method} {alpha}: the same in two runs", "Resumed from epoch 7" in r.stdout and parts["weights"] == whole["weights"]
-                 and (folder / "pnam-resume.bin").read_bytes() == checkpoint, r.stdout[-300:] + r.stderr)
+            r, progress, parts = train(folder, spec)
+            if software:
+                test(f"best model, {method} {alpha}: ParaNAM's rule after resuming", "Resumed from epoch 7" in r.stdout and len(progress["esr_history"]) == 12
+                     and follows(r, progress, parts), r.stdout[-300:] + r.stderr)
+            else:
+                test(f"best model, {method} {alpha}: the same in two runs", "Resumed from epoch 7" in r.stdout and parts["weights"] == whole["weights"]
+                     and (folder / "pnam-resume.bin").read_bytes() == checkpoint, r.stdout[-300:] + r.stderr)
             spec["preferences"]["advanced_training"]["checkpoint_method"] = "tolerance" if method != "tolerance" else "validation"
             r, _, _ = train(folder, spec, 13)
             test(f"best model, {method} {alpha}: not changed on the way", r.returncode == 3 and "checkpoint_method" in r.stderr, r.stderr)
@@ -1225,8 +1235,9 @@ def choosing(exe, test) -> None:
                  r.returncode == 0 and all(set(rows) == {1, 5, 10, 12, told["epoch_" + side]} for side, rows in measured.items())
                  and told["train_esr_full"] == told["validation_esr_full"] and told["train_esr_lite"] == told["validation_esr_lite"], (measured, told))
 
+        rules = (("validation", 0.75), ("tolerance", 0.75), ("combined", 0.75), ("combined", 0))
         with ThreadPoolExecutor(3) as pool:    # they do not depend on each other
-            for done in [*(pool.submit(rule, *case) for case in (("validation", 0.75), ("tolerance", 0.75), ("combined", 0.75), ("combined", 0))),
+            for done in [*(pool.submit(rule, *case) for case in (rules[1:2] if software else rules)),
                          *(pool.submit(protocol, chunks) for chunks in (False, True))]:
                 done.result()
 
@@ -1301,7 +1312,7 @@ def training(exe, short=False) -> Tests:
             return test
         held(exe, test)
         fasttanh(exe, test)
-        choosing(exe, test)
+        choosing(exe, test, "llvmpipe" in p["device_name"])
         best = p["best_esr"]
 
         model.unlink()  # the best model is in the checkpoint too

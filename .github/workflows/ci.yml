@@ -50,9 +50,20 @@ jobs:
         run: setarch -R python3 tests/regression.py build/bolt --exact    # -R: see regression.py
 
   linux-modules:
-    name: Linux, the modules and the processor
+    name: Linux, ${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:    # each hook on its own: on the software driver all of them take too long for one job
+        part: [module for the loss, module for the conditioner, module after the network, the processor]
+        include:
+          - part: module for the loss
+            hook: loss
+          - part: module for the conditioner
+            hook: conditioner
+          - part: module after the network
+            hook: filter
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,11 +78,17 @@ jobs:
           cmake --build build --target bolt cpu_step rms_level_test echo_test --parallel
       - name: The processor against the GPU, and the modules
         run: build/cpu_step && build/rms_level_test && build/echo_test
-      - name: The hooks of the modules
-        run: setarch -R python3 tests/hook.py build/bolt && python3 tests/hook.py build/bolt --cpu
+      - name: The hook
+        if: matrix.hook
+        run: setarch -R python3 tests/hook.py build/bolt --only ${{ matrix.hook }}
+      - name: The hooks on the processor
+        if: ${{ !matrix.hook }}
+        run: python3 tests/hook.py build/bolt --cpu
       - name: The trainings of check_job on the processor
+        if: ${{ !matrix.hook }}
         run: PNAM_GPU=cpu python3 tests/check_job.py build/bolt --train
       - name: The list of the modules
+        if: ${{ !matrix.hook }}
         run: python3 tests/check_job.py build/bolt --new
 
   linux-zip:
