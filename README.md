@@ -202,5 +202,14 @@ link and what you took. This is a request, not an extra condition of the license
 
 > Parts of the training engine are adapted from [Bolt](https://github.com/IllusionFpv/bolt-trainer) by IllusionFpv (GPL-3.0).
 
+Or, in a list of third-party code, with the files (name only those you used):
+
+```markdown
+- [Bolt](https://github.com/IllusionFpv/bolt-trainer) (GPL-3.0-only,
+  copyright (c) 2026 IllusionFpv): parts of `YOUR_FILE` are
+  adapted from Bolt's `core/a2.h` (copyright (c) 2026 Mike Oliphant),
+  `core/gpu_a2.h` and `core/hypernet.h`.
+```
+
 Some of Bolt comes from other projects, such as the A2 model (`core/a2.h`), by Mike Oliphant: if you use those parts, credit
 their authors too. They are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
