@@ -66,7 +66,7 @@ int main()
         context->Upload(gradient, before.data());
         context->Begin();
         context->RecordUpload(at, table.data(), table.size());
-        module.Record(*context, at, out, gradient, Frames, Windows);
+        module.Record(*context, { at, out, gradient, Frames, Windows, 0, 0 });    // it does not read the target
         context->Submit();
         context->Download(gradient, after.data());
 
@@ -77,8 +77,7 @@ int main()
             if (cpu)
             {
                 std::copy_n(&before[w * Frames], Frames, &after[w * Frames]);
-                module.AddGradient(std::span(table).subspan(w * module.WordsPerWindow(), module.WordsPerWindow()), &output[w * Frames],
-                    &after[w * Frames], Frames);
+                module.AddGradient({ std::span(table).subspan(w * module.WordsPerWindow(), module.WordsPerWindow()), &output[w * Frames], nullptr, &after[w * Frames], Frames });    // it does not read the target
             }
             const bool counts = !mute && w != 3;
             const double level = Level(&target[w * Frames], 1, 0, 0);

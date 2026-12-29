@@ -30,5 +30,6 @@ struct Module
     bool forStatic;          // also for static models (.nam)
     std::vector<Option> options;
     std::unique_ptr<LossModule> (*makeLoss)(std::span<const double> values);    // the values are in the order of options
+    bool replacesWaveform = false;    // the loss is in place of Bolt's waveform loss, not added to it: one for each job
 };
 }

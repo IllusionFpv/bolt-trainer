@@ -60,6 +60,19 @@ What to know:
   that window only.
 - The same object serves Lite, Full, both GPUs and the threads: its functions are `const` and keep nothing.
 
+### In place of the waveform loss
+
+With `replacesWaveform` = true at the end of `Declared`, Bolt does not compute its waveform loss: the gradient starts from zero and the
+module adds its own. Example to copy: [tests/modules/window_mse](../tests/modules/window_mse), Bolt's MSE written as a module.
+
+- One for each job, and the job must ask for `mse`: anything else is refused.
+- **The target** is not in the arena. In the kernel, sample `t` of window `w` is `data[arenaWords[targetOffsets + w] + targetShift + t]`;
+  the two numbers are in `LossPlaces`. On the processor it is `at.target[t]`. Every module gets them, also those that only add.
+- **`batch.scale`** is the factor that Bolt's MSE would have for this capture: its level, its noise, the weight of a silent one. A module
+  that does not use it says so in its definition.
+- **Silent captures have no energy to divide by.** `batch.muteWeight` is the weight in the job, `batch.medianPower` the median of the mean
+  squares of the real captures: `muteWeight / medianPower` is what ParaNAM Trainer puts in front of the MSE there.
+
 Files of a module:
 
 | File | What |
@@ -75,8 +88,7 @@ For a module inside Bolt, also: a row in `modules/README.md` and `modules/OPTION
 
 ## Other kinds of module
 
-There is no interface yet for the optimizer, the activation, a filter after the network, or another conditioner (FiLM). Do not write one
-inside a module: open an issue with what it needs.
+There is no interface yet for a filter after the network or another conditioner (FiLM): what each one needs is in [HOOKS.md](HOOKS.md). Do not write one inside a module before its hook is there.
 
 ## Checking
 
@@ -84,6 +96,7 @@ inside a module: open an issue with what it needs.
 build.cmd BUILD [MODULES_FOLDER]                    (Linux: cmake, see README.md)
 BUILD/bolt.exe help modules                         is it there?
 BUILD/NAME_test                                     the gradient; needs a GPU or a software Vulkan
+python tests/hook.py BUILD/bolt.exe [--cpu]         only for changes to the hook; build with the folder tests\modules
 python tests/check_job.py BUILD/bolt.exe            then with --new, then with --train
 python tests/regression.py BUILD/bolt.exe --exact   the old cases must be at 0.00% on the machine of the reference, within 1% elsewhere
 BUILD/bolt.exe bench                                before and after, on the same card with nothing else running

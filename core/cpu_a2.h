@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -74,7 +75,8 @@ class CpuMrStft
 public:
     static constexpr size_t Norms = 6;    // for each resolution, of the difference and of the target
 
-    explicit CpuMrStft(size_t frames) : samples(frames)
+    // floor: dBFS, below it the log magnitude fades out (-300: never)
+    explicit CpuMrStft(size_t frames, double floor = -300) : samples(frames)
     {
         for (const StftWindowConfig& c : MrStftDefaultResolutions)
         {
@@ -82,6 +84,8 @@ public:
             r.stft->SetNumSamples(frames);
             r.output.resize(r.stft->GetOutputFrames() * r.stft->GetFreqBins());
             r.target.resize(r.output.size());
+            if (floor > -300)    // the power of a sine at that level, as in cpugrad and ParaNAM Trainer
+                r.floor = (float)std::pow((double)c.WindowSize * 0.25 * std::pow(10.0, floor / 20), 2);
             pad = std::max(pad, r.stft->GetPadSize());
             resolutions.push_back(std::move(r));
         }
@@ -141,16 +145,24 @@ public:
             const double half = 0.5 * (double)r.stft->GetFftSize();    // for the scale of the inverse FFT
             const float log = (float)(half / (double)(frames * bins));
             const float convergence = norms && norms[2 * i] > 0 ? (float)(half * (double)batch / (norms[2 * i] * norms[2 * i + 1])) : 0;
+            // withFloor is known to the compiler: without a floor the loop is the plain one
+            const auto slopes = [&](size_t f, auto withFloor)
+                {
+                    for (size_t k = 0; k < bins; k++)
+                    {
+                        const std::complex<float> x = r.output[f * bins + k];
+                        const float magnitude = Magnitude(x), difference = magnitude - r.target[f * bins + k];
+                        const float sign = (float)((difference > 0) - (difference < 0));
+                        float part = log * sign / magnitude;
+                        if constexpr (withFloor.value)
+                            part *= magnitude * magnitude / (magnitude * magnitude + r.floor);
+                        const float slope = std::norm(x) >= Least ? (part + convergence * difference) / magnitude : 0;
+                        spectrum[k] = StftBin(slope * x.real(), slope * x.imag());
+                    }
+                };
             for (size_t f = 0; f < frames; f++)
             {
-                for (size_t k = 0; k < bins; k++)
-                {
-                    const std::complex<float> x = r.output[f * bins + k];
-                    const float magnitude = Magnitude(x), difference = magnitude - r.target[f * bins + k];
-                    const float sign = (float)((difference > 0) - (difference < 0));
-                    const float slope = std::norm(x) >= Least ? (log * sign / magnitude + convergence * difference) / magnitude : 0;
-                    spectrum[k] = StftBin(slope * x.real(), slope * x.imag());
-                }
+                r.floor > 0 ? slopes(f, std::true_type{}) : slopes(f, std::false_type{});
                 spectrum[0].real(2 * spectrum[0].real());
                 spectrum[bins - 1].real(2 * spectrum[bins - 1].real());
                 r.stft->BackwardFrame(padded.data() + Start(r, f), spectrum.data(), time.data(), weight / (double)(resolutions.size() * batch));
@@ -166,6 +178,7 @@ private:
         std::unique_ptr<StftFrameProcessor<float>> stft;
         std::vector<std::complex<float>> output = {};
         std::vector<float> target = {};
+        float floor = 0;    // a power
     };
 
     static constexpr float Least = 1e-8f;    // of the power
@@ -269,6 +282,10 @@ public:
     Network& Get(size_t side) { return *sides[side]; }
     size_t Threads() const { return workers.size(); }
 
+    // As those of GpuA2. Before the first step
+    void SetSpectralFloor(double level) { spectralFloor = level; }
+    void SetWaveform(bool on) { waveform = on; }
+
     // Another term of the loss, after the waveform. The module must live as long as this
     void AddLoss(const modules::LossModule& module) { losses.push_back(&module); }
 
@@ -285,11 +302,11 @@ public:
         auto loss = [&](Side& side, size_t w, const float* output)
             {
                 float* gradient = side.copies[w]->OutputGradient();
-                Waveform(output, target(w), key, gradient);
+                waveform ? Waveform(output, target(w), key, gradient) : (void)std::fill_n(gradient, frames, 0.0f);
                 for (size_t m = 0; m < losses.size(); m++)
                 {
                     const size_t words = losses[m]->WordsPerWindow();
-                    losses[m]->AddGradient(std::span(tables[m]).subspan(w * words, words), output, gradient, frames);
+                    losses[m]->AddGradient({ std::span(tables[m]).subspan(w * words, words), output, target(w), gradient, frames });
                 }
             };
 
@@ -351,7 +368,7 @@ private:
         CpuMrStft& Spectral(size_t w)
         {
             if (!spectral[w])
-                spectral[w] = std::make_unique<CpuMrStft>(owner.frames);
+                spectral[w] = std::make_unique<CpuMrStft>(owner.frames, owner.spectralFloor);
             return *spectral[w];
         }
 
@@ -436,7 +453,8 @@ private:
     }
 
     size_t batch, frames;
-    bool convergence;
+    bool convergence, waveform = true;
+    double spectralFloor = -300;
     const float* data;
     std::vector<const modules::LossModule*> losses;
     std::unique_ptr<Side> sides[2];

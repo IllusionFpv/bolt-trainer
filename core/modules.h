@@ -105,12 +105,42 @@ inline Json ModulesJson(const Job& job)
     return all;
 }
 
+// The module that takes the place of the waveform loss, if there is one
+inline const ModuleChoice* WaveformModule(const Job& job)
+{
+    for (const ModuleChoice& choice : job.modules)
+        if (choice.module->replacesWaveform)
+            return &choice;
+    return nullptr;
+}
+
+inline std::string WaveformName(const Job& job)
+{
+    const ModuleChoice* choice = WaveformModule(job);
+    return choice ? choice->name : job.waveform;
+}
+
+// Why the job cannot have the module it asks for in place of the waveform loss; empty: it can
+inline std::string WaveformProblem(const Job& job)
+{
+    const ModuleChoice* choice = WaveformModule(job);
+    if (!choice)
+        return "";
+    const std::string what = "the module " + choice->name + " takes the place of the waveform loss: ";
+    for (const ModuleChoice& other : job.modules)
+        if (other.module->replacesWaveform && &other != choice)
+            return what + "not together with " + other.name;
+    return job.waveform != "mse" ? what + "the job must ask for mse, not " + job.waveform : "";
+}
+
 inline std::vector<std::unique_ptr<modules::LossModule>> LossModules(const Job& job)
 {
+    // The one in place of the waveform loss first, where the waveform loss would be: the order changes the rounding
     std::vector<std::unique_ptr<modules::LossModule>> found;
-    for (const ModuleChoice& choice : job.modules)
-        if (choice.module->makeLoss)
-            found.push_back(choice.module->makeLoss(choice.values));
+    for (const bool waveform : { true, false })
+        for (const ModuleChoice& choice : job.modules)
+            if (choice.module->makeLoss && choice.module->replacesWaveform == waveform)
+                found.push_back(choice.module->makeLoss(choice.values));
     return found;
 }
 }

@@ -1,0 +1,33 @@
+#version 460
+
+// SPDX-FileCopyrightText: 2026 IllusionFpv
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Adds factor * (output - target) to the gradient, with a factor for each window. One thread for each sample.
+
+#include "common.glsl"
+
+layout(push_constant) uniform Push
+{
+	uint outOffset;
+	uint outStride;
+	uint dOutOffset;
+	uint dOutStride;
+	uint table;	// the factor of each window
+	uint frames;
+	uint targetOffsets;
+	uint targetShift;
+} p;
+
+void main()
+{
+	const uint t = gl_GlobalInvocationID.x;
+	const uint window = gl_WorkGroupID.y;
+
+	if (t >= p.frames)
+		return;
+
+	const float target = data[arenaWords[p.targetOffsets + window] + p.targetShift + t];
+
+	arena[p.dOutOffset + window * p.dOutStride + t] += (arena[p.outOffset + window * p.outStride + t] - target) * arena[p.table + window];
+}

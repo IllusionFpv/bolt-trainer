@@ -41,7 +41,7 @@ static double Level(const Values& x)
 }
 
 // The MRSTFT written out in double
-static double Loss(const std::vector<double>& output, const float* target, bool convergence)
+static double Loss(const std::vector<double>& output, const float* target, bool convergence, double floor)
 {
     double loss = 0;
     const size_t samples = output.size();
@@ -52,6 +52,7 @@ static double Loss(const std::vector<double>& output, const float* target, bool 
         AudioDsp::AlignedVector<std::complex<double>> bins(size / 2 + 1);
         double log = 0, difference = 0, whole = 0;
         const size_t frames = samples / hop + 1;
+        const double least = floor > -300 ? std::pow((double)window / 4 * std::pow(10.0, floor / 20), 2) : 0;
         for (size_t f = 0; f < frames; f++)
         {
             std::vector<double> levels[2];
@@ -73,7 +74,7 @@ static double Loss(const std::vector<double>& output, const float* target, bool 
             for (size_t k = 0; k < bins.size(); k++)
             {
                 const double d = levels[0][k] - levels[1][k];
-                log += std::abs(std::log(levels[0][k] / levels[1][k]));
+                log += std::abs(std::log((levels[0][k] * levels[0][k] + least) / (levels[1][k] * levels[1][k] + least))) / 2;
                 difference += d * d;
                 whole += levels[1][k] * levels[1][k];
             }
@@ -111,13 +112,15 @@ int main(int argc, char** argv)
     // The spectral loss of the processor against its derivative, moving the output a little in random directions. The GPU is not a
     // good enough reference for it: in the frequencies almost silent the log magnitude divides by nearly nothing, and the rounding of a
     // 32-bit FFT can move the gradient by tens of percent
-    for (const bool convergence : { true, false })
+    const struct { const char* name; bool convergence; double floor; } spectra[] = { { "MRSTFT, its derivative", true, -300 },
+        { "log magnitude, its derivative", false, -300 }, { "with a floor, its derivative", true, -60 }, { "floor alone, its derivative", false, -30 } };
+    for (const auto& [name, convergence, floor] : spectra)
     {
         const float* target = &data[Samples + pnam::ReceptiveField];
         Values output(Frames), gradient(Frames);
         for (size_t i = 0; i < Frames; i++)
             output[i] = 0.7f * target[i] + 0.02f * noise(rand);
-        pnam::CpuMrStft stft(Frames);
+        pnam::CpuMrStft stft(Frames, floor);
         double norms[pnam::CpuMrStft::Norms];
         stft.Forward(output.data(), target, norms);
         for (double& n : norms)
@@ -137,18 +140,19 @@ int main(int argc, char** argv)
                 up[i] += Step * v, down[i] -= Step * v;
                 expected += v * gradient[i];
             }
-            const double found = (Loss(up, target, convergence) - Loss(down, target, convergence)) / (2 * Step);
+            const double found = (Loss(up, target, convergence, floor) - Loss(down, target, convergence, floor)) / (2 * Step);
             worst = std::max(worst, std::abs(found - expected) / std::sqrt(length));
         }
-        report(convergence ? "MRSTFT, its derivative" : "log magnitude, its derivative", "processor", worst, 5e-3);    // usually 1e-6; more if a bin is almost silent
+        report(name, "processor", worst, 5e-3);    // usually 1e-6; more if a bin is almost silent
     }
 
     Values weights[2];
-    const struct { const char* name; pnam::StepKey key; bool convergence, module; double most; } cases[] = {
+    const struct { const char* name; pnam::StepKey key; bool convergence, module; double most, floor = -300; } cases[] = {
         { "MSE", { 1.3, 0, 0, 0, shift }, true, false, 1e-4 },
         { "MSE and pre-emphasis", { 1.3, 0, 0.7, 0.95, shift }, true, false, 1e-4 },
         { "MRSTFT", { 0, 0.5, 0, 0, shift }, true, false, 2e-2 },
         { "MRSTFT, log magnitude alone", { 0, 0.5, 0, 0, shift }, false, false, 2e-2 },
+        { "MRSTFT with a floor", { 0, 0.5, 0, 0, shift }, true, false, 1e-3, -60 },
         { "MSE and RMS level", { 1, 0, 0, 0, shift }, true, true, 1e-4 },
         { "all", { 1.3, 0.0005, 0.7, 0.95, shift }, true, true, 1e-3 } };
     for (const auto& c : cases)
@@ -164,6 +168,8 @@ int main(int argc, char** argv)
             std::vector<Values> tables;
             pnam::CpuNetworks cpu({ true, true }, Batch, Frames, headScale, c.convergence, data.data());
             pnam::CpuNetworks alone({ true, true }, Batch, Frames, headScale, c.convergence, data.data(), 1);
+            cpu.SetSpectralFloor(c.floor);
+            alone.SetSpectralFloor(c.floor);
             pnam::GpuA2<3> lite(device, Batch, Frames, headScale[0]);
             pnam::GpuA2<8> full(device, Batch, Frames, headScale[1]);
             if (c.module)
@@ -183,6 +189,7 @@ int main(int argc, char** argv)
                         for (size_t i = 0; i < network.NumWeights(); i++)
                             weights[side].push_back((i < (side ? 8u : 3u) ? 1.0f : side ? 0.1f : 0.12f) * noise(rand));    // the first ones: the input
                     network.SetSpectralConvergence(c.convergence);
+                    network.SetSpectralFloor(c.floor);
                     if (c.module)
                         network.AddLoss(*module);
                     network.SetData(data.data(), data.size());

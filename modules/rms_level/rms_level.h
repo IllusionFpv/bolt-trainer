@@ -43,22 +43,21 @@ public:
             table[2 * w + 1] *= factor;
     }
 
-    void Record(gpugrad::GpuTrainingContext& context, uint32_t table, const gpugrad::GpuSpan<1>& output,
-        const gpugrad::GpuSpan<1>& outputGradient, size_t frames, size_t windows) const override
+    void Record(gpugrad::GpuTrainingContext& context, const LossPlaces& at) const override
     {
         const struct
         {
             uint32_t output, outputStride, gradient, gradientStride, table, frames;
-        } push = { output.GetOffset(), output.GetWindowStride(), outputGradient.GetOffset(), outputGradient.GetWindowStride(), table, (uint32_t)frames };
-        context.Dispatch("rms_level", {}, push, 1, (uint32_t)windows);
+        } push = { at.output.GetOffset(), at.output.GetWindowStride(), at.outputGradient.GetOffset(), at.outputGradient.GetWindowStride(), at.table, (uint32_t)at.frames };
+        context.Dispatch("rms_level", {}, push, 1, (uint32_t)at.windows);
     }
 
-    void AddGradient(std::span<const float> table, const float* output, float* gradient, size_t frames) const override
+    void AddGradient(const LossWindow& at) const override
     {
-        const double power = Power(output, frames) + Tiny;
-        const float scale = (float)(table[1] * std::clamp((10 * std::log10(power) - table[0]) / 3, -1.0, 1.0) / power);
-        for (size_t t = 0; t < frames; t++)
-            gradient[t] += scale * output[t];
+        const double power = Power(at.output, at.frames) + Tiny;
+        const float scale = (float)(at.table[1] * std::clamp((10 * std::log10(power) - at.table[0]) / 3, -1.0, 1.0) / power);
+        for (size_t t = 0; t < at.frames; t++)
+            at.gradient[t] += scale * at.output[t];
     }
 
 private:

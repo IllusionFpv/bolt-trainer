@@ -676,6 +676,7 @@ private:
                 return;
             check.Text(loss, "waveform", where, "mse", { "mse" });
             job.waveform = "mse";
+            CheckWaveform();
             ReadSpectral(loss, where);
             job.advanced = t;
             return;
@@ -698,7 +699,14 @@ private:
         job.muteReference = check.Flag(loss, "mute_reference_level", where, false);
         if (loss.contains("mute_weight"))
             job.muteWeight = check.Number(loss, "mute_weight", where, 1, 0, 100);
+        CheckWaveform();
         job.advanced = t;
+    }
+
+    void CheckWaveform()
+    {
+        if (const std::string problem = WaveformProblem(job); !problem.empty())
+            check.Say("training.modules", problem);
     }
 
     void ReadSpectral(const Json& loss, const std::string& where)

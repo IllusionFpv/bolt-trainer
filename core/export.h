@@ -199,12 +199,12 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const Json& 
     level(metadata, best[main].level);
 
     metadata["training"] = { { "optimizer", job.adamW ? "AdamW" : "Adam" },
-        { "waveform_loss", job.waveform },
+        { "waveform_loss", WaveformName(job) },
         { "mrstft_weight", job.mrstftWeight },
         { "validation_esr_full", best[1].esr }, { "validation_esr_lite", best[0].esr },
         { "epoch", best[1].epoch }, { "epoch_full", best[1].epoch }, { "epoch_lite", best[0].epoch },
         { "checkpoint_method", "validation" },
-        { "deterministic_training", false } };
+        { "deterministic_training", job.deterministic } };
     if (!job.modules.empty())
         metadata["training"]["modules"] = ModulesJson(job);
     metadata["training"].update(maker);

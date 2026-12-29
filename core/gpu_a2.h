@@ -186,6 +186,12 @@ public:
     // The MRSTFT with spectral convergence (as usual) or with the log magnitude alone. Before the first step
     void SetSpectralConvergence(bool on) { convergence = on; keys.clear(); }
 
+    // Below this level (dBFS) the log magnitude fades out; -300: never. Before the first step
+    void SetSpectralFloor(double level) { spectralFloor = level; keys.clear(); }
+
+    // Without its own waveform loss: a module takes its place. Before the first step
+    void SetWaveform(bool on) { waveform = on; keys.clear(); }
+
     // Another term of the loss, after the waveform. Before the first step; the module must live as long as this
     void AddLoss(const modules::LossModule& module)
     {
@@ -226,7 +232,7 @@ public:
         context.Begin();
         RecordForward();
         RecordWaveform(targetShift, mseScale, emphScale, pre);
-        RecordLosses();
+        RecordLosses(targetShift);
         SetTerm(mrstftWeight);
         mrStft->RecordNorms(offsetsTable, output, targetShift, 1.0 / (double)total);
         context.SubmitStart();
@@ -306,7 +312,7 @@ private:
     {
         RecordForward();
         RecordWaveform(key.shift, key.scale, key.emph, key.pre);
-        RecordLosses();
+        RecordLosses(key.shift);
         RecordSpectral(key.weight, key.shift);
         model.Backward(input, dOutput, dInput);
     }
@@ -314,6 +320,11 @@ private:
     // MSE (or ESR) averaged over the whole batch
     void RecordWaveform(uint32_t targetShift, double mseScale, double emphScale, double pre)
     {
+        if (!waveform)
+        {
+            dOutput.SetZero();
+            return;
+        }
         const double whole = (double)(total ? total : batch);
         struct
         {
@@ -337,12 +348,12 @@ private:
     struct Loss { const modules::LossModule* module; uint32_t at; Table table; };
     std::vector<Loss> losses;
 
-    void RecordLosses()
+    void RecordLosses(uint32_t targetShift)
     {
         for (const Loss& loss : losses)
         {
             context.RecordUpload(loss.at, loss.table.data(), loss.table.size());
-            loss.module->Record(context, loss.at, output, dOutput, frames, batch);
+            loss.module->Record(context, { loss.at, output, dOutput, frames, batch, offsetsTable, targetShift });
         }
     }
 
@@ -355,7 +366,8 @@ private:
     }
 
     size_t total = 0;    // 0: the batch is all here
-    bool convergence = true;
+    bool convergence = true, waveform = true;
+    double spectralFloor = -300;
     struct { size_t slot = 0; double weight = 0; } current;
     bool fresh = true;
 
@@ -373,6 +385,7 @@ private:
         // computed beforehand. So it costs the same with and without
         if (!convergence)
             term.Params["sc"] = 1e-30;
+        term.Params["floor"] = spectralFloor;
         return term;
     }
 
