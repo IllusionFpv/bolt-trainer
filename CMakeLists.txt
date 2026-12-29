@@ -46,3 +46,13 @@ configure_file(resources/loudness_input.wav ${CMAKE_CURRENT_BINARY_DIR}/loudness
 configure_file(resources/sound_best.wav ${CMAKE_CURRENT_BINARY_DIR}/sound_best.wav COPYONLY)
 configure_file(resources/sound_finished.wav ${CMAKE_CURRENT_BINARY_DIR}/sound_finished.wav COPYONLY)
 configure_file(resources/sound_riff.wav ${CMAKE_CURRENT_BINARY_DIR}/sound_riff.wav COPYONLY)
+
+# bolt-gui: a window over bolt, which it runs as a separate program. For now only on Windows
+if (WIN32)
+    add_executable(bolt-gui WIN32 gui/main_win32.cpp gui/system_win32.cpp gui/app.cpp
+        deps/imgui/imgui.cpp deps/imgui/imgui_draw.cpp deps/imgui/imgui_tables.cpp deps/imgui/imgui_widgets.cpp
+        deps/imgui/backends/imgui_impl_win32.cpp deps/imgui/backends/imgui_impl_dx11.cpp)
+    target_include_directories(bolt-gui PRIVATE deps/imgui deps/imgui/backends deps/cpugrad/deps/NeuralAudio/deps/json)
+    target_compile_definitions(bolt-gui PRIVATE UNICODE _UNICODE)
+    target_link_libraries(bolt-gui PRIVATE d3d11 dxgi d3dcompiler dwmapi ole32 shell32 gdi32 imm32)
+endif()

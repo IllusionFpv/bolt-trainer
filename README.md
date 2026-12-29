@@ -63,6 +63,13 @@ validation, pause and resume. Steps whose gradient is not finite are skipped. An
 
 ![Bolt training a parametric model: ESR curves of Full and Lite, speed and progress](docs/images/progress.gif)
 
+## Without a terminal: bolt-gui (Windows)
+
+`bolt-gui.exe`, next to `bolt.exe`, does the same from a window: choose the folder of the captures (also a ParaNAM Trainer project) or two
+WAVs, or drop them on it, look at what Bolt found, train, pause and resume. It shows the ESR of every epoch, and at the end it can try whether the model is
+stable. It runs `bolt.exe` and reads its files, so what you start in one can be followed or resumed in the other. Closing the window can
+leave the training running. Only name, epochs, 16-bit and Full only are there: for the rest of the recipe edit `job.json`.
+
 ## How fast is your card?
 
 `bolt bench` times the same step as `bolt train`, on made-up data, in about 40 s. An RX 7600:

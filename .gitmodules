@@ -2,3 +2,6 @@
 	path = deps/cpugrad
 	url = https://github.com/IllusionFpv/cpugrad
 	branch = pnam
+[submodule "deps/imgui"]
+	path = deps/imgui
+	url = https://github.com/ocornut/imgui

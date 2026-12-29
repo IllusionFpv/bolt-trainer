@@ -43,6 +43,8 @@ def main() -> None:
             files |= inside
         else:
             files[f"licenses/{name}.txt"] = ROOT / path
+    if system == "windows":
+        files |= {"bolt-gui.exe": build / "bolt-gui.exe", "licenses/imgui.txt": ROOT / "deps/imgui/LICENSE.txt"}
     files |= {f"docs/images/{p.name}": p for p in sorted((ROOT / "docs/images").glob("*.gif"))}
     target = build / f"bolt-{system}-x64.zip"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as out:
