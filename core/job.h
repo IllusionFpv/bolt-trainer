@@ -350,9 +350,6 @@ inline void RefuseUnsupported(const Json& spec, const Json& payload)
         || OtherActivation(payload.value("config", Json::object())), "a2_activation (only LeakyReLU)");
     refuse(number(options, "trainable_ir_taps", 0) != 0 || number(net, "trainable_ir_taps", 0) != 0, "trainable_ir_taps");
     refuse(options.value("branch_loss_reduction", "sum") != "sum" || loss.value("training_recipe", "a2") == "legacy", "branch_loss_reduction (only sum)");
-    // From 0.11 the silent captures are weighed like the others (with the median energy, in the ESR losses). With mse and 1 it is as before
-    refuse(learning.contains("synthetic_mute_loss_weight")
-        && (learning.value("waveform_loss", "mse") != "mse" || number(learning, "synthetic_mute_loss_weight", 0) != 1), "synthetic_mute_loss_weight");
     refuse(on(options, "deterministic_training") || on(trainer, "deterministic"), "deterministic_training");
     if (number(loss, "mrstft_weight", 0) != 0)    // without the MRSTFT these two mean nothing
     {
@@ -403,6 +400,12 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     if (learning.value("rms_loss_normalization", false))
         job.levelExponent = learning.value("rms_loss_normalization_exponent", 2.0);
     job.muteReference = learning.value("synthetic_mute_reference_rms", false);
+    if (learning.contains("synthetic_mute_loss_weight"))    // always there from 0.11; the jobs before it keep their weights
+    {
+        const Json& weight = learning.at("synthetic_mute_loss_weight");
+        Require(weight.is_number() && weight.get<double>() >= 0 && weight.get<double>() <= 100, "synthetic_mute_loss_weight (0 to 100)");
+        job.muteWeight = weight.get<double>();
+    }
     Require(options.value("optimizer", "Adam") == "Adam", "only Adam");
     Require(!learning.value("snr_weighted_loss_normalization", false), "snr_weighted_loss_normalization");
     Require(options.value("checkpoint_method", "validation") == "validation", "checkpoint_method (only validation)");
@@ -441,7 +444,8 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     const Json trainer = learning.value("trainer", Json::object());    // like the worker
     job.clip = trainer.contains("gradient_clip_val") && !trainer.at("gradient_clip_val").is_null()
         ? trainer.at("gradient_clip_val").get<double>() : 0.0;
-    job.mrstftWeight = model.at("loss").value("mrstft_weight", 0.0);
+    if (const Json weight = model.at("loss").value("mrstft_weight", Json()); !weight.is_null())    // null = off, from 0.11
+        job.mrstftWeight = weight.get<double>();
     job.seed = learning.value("seed", 938);
 
     if (job.isStatic)
@@ -453,11 +457,13 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     else if (model.contains("lr_scheduler") && !model.at("lr_scheduler").is_null())
     {
         const Json& scheduler = model.at("lr_scheduler");
-        Require(scheduler.at("class") == "IndependentGroupLR", "lr_scheduler " + scheduler.at("class").get<std::string>());
+        const std::string kind = scheduler.at("class");
+        const bool one = kind == "StepLR" || kind == "UpdateCadenceLR";    // the hypernetwork follows the network
+        Require(one || kind == "IndependentGroupLR", "lr_scheduler " + kind);
         auto read = [&](const char* group, double& gamma, double& size)
             {
-                const Json& g = scheduler.at("kwargs").at(group);
-                Require(g.at("interval") == "step", "learning rate per epoch");
+                const Json& g = one ? scheduler.at("kwargs") : scheduler.at("kwargs").at(group);
+                Require((one ? scheduler : g).value("interval", "epoch") == "step", "learning rate per epoch");
                 gamma = g.at("gamma");
                 size = g.value("step_size", 1.0);
             };

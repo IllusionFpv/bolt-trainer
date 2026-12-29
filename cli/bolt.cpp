@@ -174,6 +174,8 @@ std::vector<std::string> Recipe(const pnam::Job& job)
     else if (job.levelExponent != 0)
         loss += std::format(" (level exponent {:g})", job.levelExponent);
     rows.push_back(loss);
+    if (job.muteWeight && std::any_of(job.train.begin(), job.train.end(), [](const pnam::Capture& c) { return c.synthetic; }))
+        rows.push_back(std::format("silent captures: weight {:g}", *job.muteWeight));
     for (const pnam::ModuleChoice& choice : job.modules)
     {
         std::string row = choice.module->title;

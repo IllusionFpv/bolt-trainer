@@ -122,11 +122,12 @@ A real example (a TS808), shortened:
 | `data.folder` | relative to the job; `--data DIR` replaces it |
 | `*_range` | start and end in seconds; negative = from the end, `null` = up to the end |
 | row of `train` / `validation` | optional, only where different from the common values: `input`, `range`, `delay` (samples), `input_gain_db`, `output_scale` |
-| `mute` | synthetic silent capture (`train` only): unweighted MSE loss, no spectral part |
+| `mute` | synthetic silent capture (`train` only): no spectral part; MSE loss without a weight, or see `loss.mute_weight` |
 | `*_rate` | `start · factor^⌊step / every⌋`; steps are counted from the start of training, `every` may be fractional |
 | `clip` | maximum norm of the gradient over all networks together; `null` = no clipping |
 | `loss.waveform` | `mse` or `dual_file_esr` (with `pre_emphasis`, `raw_weight`, `floor_db`, `scale`) |
 | `loss.level_exponent` | weighs each capture by its level; absent = no. `mute_reference_level`: silent captures count as if at -18 dBFS |
+| `loss.mute_weight` | optional, 0 to 100: ParaNAM Trainer 0.11's `synthetic_mute_loss_weight`. With `dual_file_esr` a silent capture is divided by the median energy of the real ones and multiplied by this; with `mse` only multiplied. Absent = plain MSE, as before |
 | `loss.spectral_weight` | weight of the MRSTFT; 0 = off |
 | `loss.spectral_convergence` | optional: `false` = the MRSTFT without its spectral convergence, only the log magnitude (nam-cpu-trainer's usual loss). Same speed; the ESR is usually worse |
 | `half_precision` | 16-bit activations and layer gradients |

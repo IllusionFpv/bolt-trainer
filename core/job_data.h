@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -83,6 +84,8 @@ struct Job
     double levelExponent = 0;    // weight of each capture for its level (0 = none)
     bool muteReference = false;  // synthetic silent captures count as if they were at -18 dBFS
     std::vector<ModuleChoice> modules;    // only those that are on
+    // Synthetic silent captures: with a value they are weighed like ParaNAM Trainer 0.11 does (core/loss.h), without one as before it
+    std::optional<double> muteWeight;
     uint32_t seed = 938;
     bool half = false;    // 16-bit activations and layer gradients
 };

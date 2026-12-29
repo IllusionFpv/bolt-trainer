@@ -7,11 +7,11 @@ refused, not ignored. The names are ParaNAM Trainer's.
 
 | Option | Values Bolt refuses | What it takes |
 |---|---|---|
-| `synthetic_mute_loss_weight` | in an ESR loss, or not 1 | numbers for each capture (`core/loss.h`), no kernel |
-| `snr_weighted_loss_normalization` | on | the same; the noise is measured by the app |
+| `snr_weighted_loss_normalization` | on | numbers for each capture (`core/loss.h`), no kernel; the noise is measured by the app |
 | `branch_loss_reduction` | `mean` | a factor on the gradient, no kernel |
 | `optimizer` | `AdamW` | `core/optimizer.h`; on the GPU cpugrad has it (`gpugrad/GpuAdam.h`) |
-| learning rate per epoch, parametric models | all | to be turned into steps |
+| `rate_preset`, `hypernetwork_rate_preset`: `manual` | parametric models | the rate changes every epoch: to be turned into steps |
+| `mrstft_spectral_convergence` | `false`, in a job of ParaNAM Trainer | Bolt's own job has it (`loss.spectral_convergence`): to be compared with ParaNAM Trainer's |
 | `checkpoint_method`, `checkpoint_alpha`, `train_esr_every` | all but `validation` | the ESR on the training captures too |
 | `a2_activation` | `Fasttanh` | the network (cpugrad has it), export, `bolt eval` |
 | `waveform_loss` | `segment_esr` | a `LossModule` in place of the waveform loss |
@@ -32,8 +32,8 @@ refused, not ignored. The names are ParaNAM Trainer's.
 `a2_flavor`, `hypernetwork_mode`, `hypernetwork_rank`, `hypernetwork_hidden_size`, `hypernetwork_hidden_layers`,
 `condition_dilated_convolutions`, `learning_rate`, `hypernetwork_learning_rate` and their decay in steps, `ny`, batch, epochs,
 `training_seed`, `weight_decay`, `gradient_clipping`, `gradient_clip_val`, `waveform_loss` (`mse`, `dual_file_esr`), `dual_pre_emphasis`,
-`dual_raw_weight`, `dual_floor_db`, `waveform_loss_scale`, `rms_loss_normalization` and its exponent, `synthetic_mute_reference_rms`,
-`fit_mrstft`, `mrstft_weight`, `mrstft_spectral_convergence` (`false` only in Bolt's own job), 16-bit. `check_nonfinite_gradients` is always on.
+`dual_raw_weight`, `dual_floor_db`, `waveform_loss_scale`, `rms_loss_normalization` and its exponent, `synthetic_mute_reference_rms`, `synthetic_mute_loss_weight`,
+`fit_mrstft`, `mrstft_weight`, the rate presets that count steps, 16-bit. `check_nonfinite_gradients` is always on.
 
 ## Not for the trainer
 

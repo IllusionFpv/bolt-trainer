@@ -13,12 +13,13 @@
 namespace pnam
 {
 // Like the worker's file_energies + waveform_gradient: each real capture divided by its energy (whole and
-// pre-emphasized), with a floor at floor_db below the median; synthetic silent captures stay unweighted MSE
+// pre-emphasized), with a floor at floor_db below the median. A synthetic silent capture has no energy to divide by: with muteWeight it
+// takes the median of the real ones (before the floor) times that weight, whatever the level exponent; without, it stays unweighted MSE
 inline void DualFileEsr(Job& job)
 {
     const float pre = (float)job.preEmphasis;
     std::vector<std::pair<double, double>> energies(job.train.size());
-    std::vector<double> raw;
+    std::vector<double> raw, emph;
 
     for (size_t c = 0; c < job.train.size(); c++)
     {
@@ -36,9 +37,12 @@ inline void DualFileEsr(Job& job)
         energies[c] = { total / (double)y.size(), emphasized / (double)(y.size() - 1) };
         Require(energies[c].first > 0 && energies[c].second > 0, "dual_file_esr: a real capture is silent");
         raw.push_back(energies[c].first);
+        emph.push_back(energies[c].second);
     }
     std::sort(raw.begin(), raw.end());
+    std::sort(emph.begin(), emph.end());
     Require(!raw.empty(), "dual_file_esr without real captures");
+    const auto median = [](const std::vector<double>& sorted) { return (sorted[(sorted.size() - 1) / 2] + sorted[sorted.size() / 2]) / 2; };
     const double floor = raw[(raw.size() - 1) / 2] * std::pow(10.0, -job.floorDb / 10.0);
 
     for (size_t c = 0; c < job.train.size(); c++)
@@ -46,7 +50,9 @@ inline void DualFileEsr(Job& job)
         Capture& capture = job.train[c];
         if (capture.synthetic)
         {
-            capture.mseScale = 1;
+            const double scale = job.lossScale * job.muteWeight.value_or(0);
+            capture.mseScale = job.muteWeight ? job.rawWeight * scale / median(raw) : 1;
+            capture.emphScale = job.muteWeight ? scale / median(emph) : 0;
             continue;
         }
         const double lift = std::max(1.0, floor / energies[c].first);
@@ -73,5 +79,9 @@ inline void WeighCaptures(Job& job)
         }
     if (job.waveform == "dual_file_esr")
         DualFileEsr(job);
+    else if (job.muteWeight)
+        for (Capture& capture : job.train)
+            if (capture.synthetic)
+                capture.mseScale *= *job.muteWeight;
 }
 }

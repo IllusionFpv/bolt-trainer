@@ -16,7 +16,7 @@ struct LossBatch
 {
     std::span<const float* const> targets;    // the first sample of the target of each window
     size_t frames = 0;                        // samples of each one
-    bool mute = false;                        // a synthetic silent capture: the other terms leave it a plain MSE
+    bool mute = false;                        // a synthetic silent capture
 };
 
 class LossModule

@@ -83,6 +83,9 @@ endif()
 add_executable(a2_step tests/a2_step.cpp)
 target_link_libraries(a2_step PRIVATE pnam_core)
 
+add_executable(capture_weights tests/capture_weights.cpp)
+target_link_libraries(capture_weights PRIVATE pnam_core)
+
 add_executable(dual_step tests/dual_step.cpp)
 target_link_libraries(dual_step PRIVATE pnam_core)
 
