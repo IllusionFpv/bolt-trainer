@@ -46,8 +46,6 @@ jobs:
         run: python3 tests/check_job.py build/bolt --new
       - name: Training, pause, resume, errors
         run: python3 tests/check_job.py build/bolt --train
-      - name: The same trainings on the processor
-        run: PNAM_GPU=cpu python3 tests/check_job.py build/bolt --train
       - name: Does it still learn the same way, and twice the same?
         run: setarch -R python3 tests/regression.py build/bolt --exact    # -R: see regression.py
 
@@ -71,6 +69,8 @@ jobs:
         run: build/cpu_step && build/rms_level_test
       - name: A module in place of the waveform loss
         run: setarch -R python3 tests/hook.py build/bolt && python3 tests/hook.py build/bolt --cpu
+      - name: The trainings of check_job on the processor
+        run: PNAM_GPU=cpu python3 tests/check_job.py build/bolt --train
       - name: The list of the modules
         run: python3 tests/check_job.py build/bolt --new
 

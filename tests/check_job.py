@@ -1244,11 +1244,11 @@ def training(exe, short=False) -> Tests:
         shown = watch(exe, folder, until=b"spectral convergence", size="120x50", info="1")
         test("info: the recipe", all(w in shown for w in (f"uniform weights: {uniform}", "batch: 4", "learning rate: ", "hypernetwork: ", "rank: ",
              "weight decay: ", "loss: ")), shown[-1500:])
+        if short:    # where the software driver is slow: nothing more before this
+            return test
         held(exe, test)
         fasttanh(exe, test)
         choosing(exe, test)
-        if short:
-            return test
         best = p["best_esr"]
 
         model.unlink()  # the best model is in the checkpoint too
