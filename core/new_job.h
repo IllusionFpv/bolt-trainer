@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 IllusionFpv
 // SPDX-License-Identifier: GPL-3.0-only
 // bolt new: writes job.json for a folder of captures (docs/job.md, "Making a job"). Three sources, in this order:
-//   a ParaNAM Trainer project (capture_project.json for the controls, data.json for the captures)
+//   a ParaNAM Trainer project (capture_project.json for the controls, data.json for the captures), parametric or static
 //   a ParaNAM capture dataset ("format": "paranam.capture-dataset", a public format)
 //   input.wav and captures named after their settings: drive-4.5_tone-7.wav; with a single capture, a static model (.nam)
 // The job is checked like bolt check does; if it cannot be trained nothing is written.
@@ -487,13 +487,18 @@ private:
         const Json project = Parse(manifest);
         Fail(project.is_object() && project.contains("knobs"), "capture_project.json: not a ParaNAM Trainer project");
         Fail(project.value("version", Json()) == 1, "capture_project.json: version " + project.value("version", Json()).dump() + ", Bolt reads version 1");
-        Fail(Get(project, "capture_type", "parametric") == "parametric", "only parametric projects: this one is "
-            + Get(project, "capture_type").dump() + ". For a static model, put input.wav and its capture in a folder of their own");
+        const Json type = Get(project, "capture_type", "parametric");
+        Fail(type == "parametric" || type == "static", "capture_project.json: capture_type " + type.dump() + " unknown");
         const Json data = Parse(folder / "data.json");
         Fail(data.is_object() && data.contains("train") && data.contains("validation"),
             "data.json: missing or not readable (ParaNAM Trainer writes it next to the project when a capture is recorded)");
         try
         {
+            if (type == "static")
+            {
+                ReadStatic(project, data);
+                return;
+            }
             for (const Json& knob : project.at("knobs"))
             {
                 if (Get(knob, "clean_volume", false) == true)
@@ -535,6 +540,48 @@ private:
         {
             Fail(false, std::string("ParaNAM Trainer project not understood: ") + e.what());
         }
+    }
+
+    // A static project: one capture, with its delay and its ranges. ParaNAM Trainer keeps the validation out of the training
+    void ReadStatic(const Json& project, const Json& data)
+    {
+        isStatic = true;
+        std::map<std::string, std::string> names;    // of the captures, by file
+        for (const Json& entry : Get(project, "entries", Json::array()))
+            if (const Json file = Get(entry, "y_path"), name = Get(entry, "capture_name"); file.is_string() && name.is_string())
+                names[file] = name;
+        const Json common = Get(data, "common", Json::object());
+        for (const bool training : { true, false })
+            for (const Json& item : data.at(training ? "train" : "validation"))
+            {
+                Json entry = common;
+                entry.update(item);
+                Row row;
+                row.file = entry.at("y_path");
+                row.input = entry.at("x_path");
+                row.controls = Json::object();
+                row.delay = Get(entry, "delay", 0);
+                row.scale = Get(entry, "y_scale", 1.0);
+                row.start = Get(entry, "start_seconds"), row.stop = Get(entry, "stop_seconds");
+                if (training)    // the whole input: then as for parametric projects
+                {
+                    row.start = row.start.is_number() && row.start > 0 ? row.start : Json(TrainStart);
+                    row.stop = row.stop.is_number() && row.stop < TrainStop ? row.stop : Json(TrainStop);
+                }
+                (training ? train : validation).push_back(std::move(row));
+            }
+        Fail(!train.empty(), "the project has no captures yet: record or import one in ParaNAM Trainer");
+        if (train.size() > 1)    // each is a model of its own
+        {
+            std::string list;
+            for (const Row& row : train)
+                list += "\n      " + (names.count(row.file) ? names[row.file] : row.file) + ": bolt train \"" + row.input + "\" \"" + row.file + "\""
+                    + (row.delay ? " --delay " + std::to_string(row.delay) : "");
+            Fail(false, "the project has " + std::to_string(train.size()) + " captures, and a static model is made of one. To train them one at a time, from its folder:" + list);
+        }
+        MetadataFrom(project, Get(project, "user_metadata"));
+        if (const auto name = names.find(train.front().file); name != names.end() && !name->second.empty())
+            metadata["name"] = name->second;
     }
 
     void ReadDataset()
@@ -767,7 +814,7 @@ private:
                 row.start = *options.skipStart > 0 ? Whole(*options.skipStart) : Json();
             result.notes.push_back("training from second " + Whole(*options.skipStart).dump() + " of the input");
         }
-        else if (isStatic && RepeatsValidation(train.front().input))
+        else if (isStatic && manifest.empty() && RepeatsValidation(train.front().input))    // a project has its own ranges
         {
             train.front().start = TrainStart;
             result.notes.push_back("training from second " + Whole(TrainStart).dump() + ": the input begins with the same signal as the validation");
@@ -849,7 +896,8 @@ private:
         if (linearVolume.is_object())
             notes.push_back(linearVolume.at("name").get<std::string>() + ": linear volume, copied from the project (not trained)");
         if (isStatic)
-            notes.push_back("a single capture: static model (.nam), no knobs. Its last 9 seconds are the validation");
+            notes.push_back(std::string("a single capture: static model (.nam), no knobs. ") + (manifest.empty() ? "Its last 9 seconds are the validation"
+                : "Delay (" + std::to_string(train.front().delay) + " samples) and validation are those of the project"));
         notes.push_back(Count(train.size(), "training capture") + ", " + Count(validation.size(), "validation") + ", "
             + Count(steps, "step") + " per epoch, " + Count(options.epochs, "epoch"));
         result.notes.insert(result.notes.begin(), notes.begin(), notes.end());

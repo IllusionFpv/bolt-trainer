@@ -8,7 +8,9 @@ settings; Bolt trains and writes the `.pnam`, or the `.nam` of a [static model](
 It writes `FOLDER/job.json`, with paths relative to the folder, and tells what it chose. It looks for, in this order:
 
 1. **A ParaNAM Trainer project** (`capture_project.json`): controls and metadata from there; captures, delays and gains from the
-   `data.json` that ParaNAM Trainer keeps next to it. The project is not modified. Only parametric projects.
+   `data.json` that ParaNAM Trainer keeps next to it. The project is not modified.
+   A static project gives a static model, with the delay and the validation of the project. It must have one capture: with more, Bolt
+   lists the command for each.
    A Linear Volume is not trained: its measured curve goes into the model as it is.
 2. **A ParaNAM capture dataset** (a JSON file with `"format": "paranam.capture-dataset"`, version 1). Its stimuli are not part
    of Bolt: copy `standard.wav`, `validation.wav` and so on next to it.

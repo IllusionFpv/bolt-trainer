@@ -920,10 +920,34 @@ def making(exe) -> Tests:
         if test("new: project with a Linear Volume", bool(job), r.stderr):
             test("new: project, volume", job["linear_volume"] == dict(CURVE, index=1) and [(c["name"], c["index"]) for c in job["controls"]] == [("Gain", 0), ("Bright", 2)],
                  job["controls"])
-        for name, change, words in (("other version", {"version": 2}, ["version 2"]), ("static", {"capture_type": "static"}, ["parametric", "input.wav"]),
+        for name, change, words in (("other version", {"version": 2}, ["version 2"]), ("unknown type", {"capture_type": "odd"}, ["capture_type", "odd"]),
                                     ("Linear Volume", {"knobs": [*project["knobs"], volume]}, ["Volume", "without its curve"])):
             r, _ = opened(**change)
             test(f"new: project, {name}", r.returncode == 3 and all(w in r.stderr for w in words), r.stderr)
+
+        # a static project: its own delay and ranges, and the name of the capture
+        still = dict(x_path="input-trunc-with-validation.wav", y_path="audio/a.wav", delay=9, start_seconds=10.0, stop_seconds=-9.0, ny=8192)
+        head = dict(still, start_seconds=0.0, stop_seconds=9.0, ny=None)
+
+        def static(rows, held, **change):
+            (audio.parent / "data.json").write_text(json.dumps({"type": "dataset", "common": {"delay": 0}, "train": rows, "validation": held}), "utf-8")
+            return opened(**{"capture_type": "static", "knobs": [], "entries": [{"y_path": "audio/a.wav", "capture_name": "Crunch (G7)"}], **change})
+
+        r, job = static([still], [head])
+        if test("new: static project", bool(job) and "project" in r.stdout, r.stdout + r.stderr):
+            data, row = job["data"], {"file": "audio/a.wav", "delay": 9}
+            test("new: static project, capture", job["model"]["type"] == "a2" and "controls" not in job and data["train"] == data["validation"] == [row]
+                 and data["train_range"] == [10, -9] and data["validation_range"] == [0, 9], job)
+            test("new: static project, name", job["metadata"] == {"name": "Crunch (G7)", "gear_make": "me", "input_level_dbu": 12.5}, job["metadata"])
+            test("new: static project, what it says", "9 samples" in r.stdout and "last 9 seconds" not in r.stdout, r.stdout)
+            test("new: static project, the check agrees", run(exe, "check", audio.parent).returncode == 0)
+        r, job = static([dict(still, start_seconds=0.0, stop_seconds=None)], [dict(head, x_path="validation.wav", y_path="audio/v.wav", stop_seconds=None)], entries=[])
+        test("new: static project, own validation", bool(job) and job["data"]["train_range"] == [10, -9] and job["data"]["validation"][0]["input"] == "validation.wav"
+             and job["metadata"]["name"] == "Rig", r.stdout + r.stderr)
+        for name, rows, words in (("no captures", [], ["no captures yet"]),
+                                  ("two captures", [still, dict(still, y_path="audio/b.wav", delay=0)], ["2 captures", "Crunch (G7)", "--delay 9", "audio/b.wav"])):
+            r, _ = static(rows, [head])
+            test(f"new: static project, {name}", r.returncode == 3 and all(w in r.stderr for w in words), r.stderr)
     return test
 
 
