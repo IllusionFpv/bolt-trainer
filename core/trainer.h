@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "bolt_job.h"
+#include "cpu_a2.h"
 #include "export.h"
 #include "gpu_a2.h"
 #include "job.h"
@@ -61,19 +62,53 @@ struct Window
     size_t capture, position;
 };
 
+// There is no graphics card that can train
+struct NoGpu : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
+inline std::unique_ptr<gpugrad::GpuDevice> OpenGpu()
+{
+    try
+    {
+        return std::make_unique<gpugrad::GpuDevice>();
+    }
+    catch (const std::exception& e)
+    {
+        throw NoGpu(std::string("no graphics card can be used: ") + e.what() + ". With --device cpu the processor trains, much slower");
+    }
+}
+
 class Trainer
 {
 public:
-    // gpus: "2" = batch split across two GPUs; "test" = the same GPU opened twice (a check). Without a stimulus (bolt bench) it
+    // gpus: "cpu" = the processor instead of the graphics card; "2" = batch split across two GPUs; "test" = the same GPU opened twice (a check). Without a stimulus (bolt bench) it
     // cannot write a model, and prints nothing
     Trainer(Job& job, const fs::path& stimulusPath, const std::string& gpus) :
-        job(job), stimulus(stimulusPath.empty() ? Vector() : ReadWav(stimulusPath, job.sampleRate)), losses(LossModules(job))
+        job(job), stimulus(stimulusPath.empty() ? Vector() : ReadWav(stimulusPath, job.sampleRate)), losses(LossModules(job)),
+        gpu(gpus == "cpu" ? nullptr : OpenGpu())
     {
         const bool quiet = stimulusPath.empty();
         std::map<std::pair<std::string, size_t>, std::vector<uint32_t>> seen;
         data.Add(job.train, seen);
         data.Add(job.validation, seen);
         data.values.resize(data.values.size() + job.frames + ReceptiveField);    // tail for the last windows
+
+        if (!gpu)
+        {
+            if (job.half && !quiet)
+                std::printf("16-bit is only for graphics cards: training at 32 bits\n");
+            job.half = false;
+            cpu = std::make_unique<CpuNetworks>(job.active, job.batch, job.frames, job.headScale, job.spectralConvergence, data.values.data());
+            AddLosses(*cpu);
+            if (!quiet)
+                std::printf("Training on the processor, %zu threads\n", cpu->Threads());
+            if (!quiet && (!job.active[0] || !job.active[1]))
+                std::printf("Training only %s\n", job.active[1] ? "Full" : "Lite");
+            return;
+        }
+        gpugrad::GpuDevice& device = *gpu;
 
         if (!quiet)
             std::printf("Data on the GPU: %.0f MB per network\n", data.values.size() * sizeof(float) / 1e6);
@@ -176,7 +211,9 @@ public:
             }
         conditioner += Micro(t0);
 
-        if (both)
+        if (cpu)
+            cpu->Step(weights, starts.data(), { capture.mseScale, spectral, capture.emphScale, job.preEmphasis, shift }, lossTables, gradient);
+        else if (both)
         {
             both->SetLossTables(lossTables);
             both->Step(*weights[0], *weights[1], starts.data(), { capture.mseScale, spectral, capture.emphScale, job.preEmphasis, shift },
@@ -289,10 +326,7 @@ public:
                     // windows past the end repeat the last one and are not counted
                     for (size_t w = 0; w < job.batch; w++)
                         starts[w] = data.inputs[c] + std::min(first + w * job.frames, (length - 1) / job.frames * job.frames);
-                    if (side == 0)
-                        Lite().Predict(weights, starts.data(), outputs.data());
-                    else
-                        Full().Predict(weights, starts.data(), outputs.data());
+                    Side(side).Predict(weights, starts.data(), outputs.data());
 
                     for (size_t i = 0; i < job.batch * job.frames && first + i < length; i++)
                     {
@@ -320,10 +354,7 @@ public:
                 const size_t at = std::min(first + w * job.frames, x.size());
                 std::copy_n(padded.begin() + at, window, inputs.begin() + w * window);
             }
-            if (side == 0)
-                Lite().Forward(weights, inputs.data(), outputs.data());
-            else
-                Full().Forward(weights, inputs.data(), outputs.data());
+            Side(side).Forward(weights, inputs.data(), outputs.data());
             std::copy_n(outputs.begin(), std::min(outputs.size(), x.size() - first), result.begin() + first);
         }
         return result;
@@ -428,7 +459,7 @@ public:
     void WriteModel(const fs::path& path) const
     {
         WriteAtomic(path, BuildPnam(job, best, { { "backend", "Bolt (" + DeviceName() + ")" },
-            { "bolt_version", BOLT_VERSION }, { "uniform_weights", UniformWeights(device) } }));
+            { "bolt_version", BOLT_VERSION }, { "uniform_weights", Uniform() } }));
     }
 
     // Keeps the weights of the widths that improved and rewrites the .pnam
@@ -450,15 +481,15 @@ public:
         return changed;
     }
 
-    std::string DeviceName() const { return device.GetName(); }
+    std::string DeviceName() const { return gpu ? gpu->GetName() : CpuName(); }
+    bool Uniform() const { return gpu && UniformWeights(*gpu); }
 
 protected:
     Job& job;
     Data data;
-    gpugrad::GpuDevice device;
-    std::unique_ptr<gpugrad::GpuDevice> second;
     std::vector<std::unique_ptr<modules::LossModule>> losses;    // used by the networks: declared before them
     std::vector<std::vector<float>> lossTables;                  // their numbers for this step
+    std::unique_ptr<gpugrad::GpuDevice> gpu, second;             // none: on the processor
     std::vector<const float*> targets;                           // the windows of this step
 
     template <typename Network>
@@ -472,9 +503,16 @@ protected:
         }
     }
 
-    GpuA2<3>& Lite() { return both ? both->GetFirst() : *lite; }
-    GpuA2<8>& Full() { return both ? both->GetSecond() : *full; }
+    Network& Side(size_t side)
+    {
+        if (cpu)
+            return cpu->Get(side);
+        if (both)
+            return side ? (Network&)both->GetSecond() : both->GetFirst();
+        return side ? (Network&)*full : *lite;
+    }
 
+    std::unique_ptr<CpuNetworks> cpu;
     std::unique_ptr<GpuPair<3, 8>> both;    // or lite and full
     std::unique_ptr<GpuA2<3>> lite;
     std::unique_ptr<GpuA2<8>> full;

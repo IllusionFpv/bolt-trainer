@@ -53,6 +53,14 @@ public:
         context.Dispatch("rms_level", {}, push, 1, (uint32_t)windows);
     }
 
+    void AddGradient(std::span<const float> table, const float* output, float* gradient, size_t frames) const override
+    {
+        const double power = Power(output, frames) + Tiny;
+        const float scale = (float)(table[1] * std::clamp((10 * std::log10(power) - table[0]) / 3, -1.0, 1.0) / power);
+        for (size_t t = 0; t < frames; t++)
+            gradient[t] += scale * output[t];
+    }
+
 private:
     static constexpr double Tiny = 1e-14;    // -140 dBFS, as in the shader
 

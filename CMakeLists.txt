@@ -89,6 +89,9 @@ target_link_libraries(adam_step PRIVATE pnam_core)
 add_executable(capture_weights tests/capture_weights.cpp)
 target_link_libraries(capture_weights PRIVATE pnam_core)
 
+add_executable(cpu_step tests/cpu_step.cpp)
+target_link_libraries(cpu_step PRIVATE pnam_core)
+
 add_executable(dual_step tests/dual_step.cpp)
 target_link_libraries(dual_step PRIVATE pnam_core)
 

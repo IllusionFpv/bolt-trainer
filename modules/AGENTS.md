@@ -18,7 +18,7 @@ of ParaNAM Trainer are still missing.
 2. **Nothing is ignored in silence.** A value the module cannot do is refused by `bolt check`, with the name of its key.
 3. **The definition is in one place**, the comment at the top of the class: the formula, its units, what is averaged over what, what
    happens with silent captures. If it comes from ParaNAM Trainer, the file and the version it was read from.
-4. **The test does not copy the kernel.** It compares the gradient with the derivative of the loss, computed on the CPU in double.
+4. **The test does not copy the kernel.** It compares the gradients, of the GPU and of the processor, with the derivative of the loss, computed on the CPU in double.
 
 ## How a module presents itself: `Declared`
 
@@ -43,6 +43,8 @@ At every step, for a batch of windows that all come from one capture:
 | 3 | GPU | the commands of `Record()`: the module **adds** its gradient |
 | 4 | GPU | the MRSTFT adds its own, then the backward pass |
 
+When the training is on the processor, `AddGradient()` takes the place of `Record()`: the same gradient in C++, one window at a time.
+
 What to know:
 
 - **`Record()` runs once per capture, not at every step.** The commands are kept and sent again. Whatever changes from step to step
@@ -54,7 +56,9 @@ What to know:
   over the batch is computed in `Prepare()`, never in the kernel.
 - **`batch.mute`:** a synthetic silent capture. A zero factor in the table leaves it out.
 - **The gradient is that of the loss of the batch**, mean included. Bolt sums it over the windows and does not divide again.
-- The same object serves Lite, Full and both GPUs: `Prepare()` and `Record()` are `const` and keep nothing.
+- **`AddGradient()` and the kernel must agree.** Several threads call it together, each on its own window; `table` holds the numbers of
+  that window only.
+- The same object serves Lite, Full, both GPUs and the threads: its functions are `const` and keep nothing.
 
 Files of a module:
 

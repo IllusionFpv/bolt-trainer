@@ -36,5 +36,9 @@ public:
     // of Prepare() are in the arena. Called once per capture; it must not keep anything of the context
     virtual void Record(gpugrad::GpuTrainingContext& context, uint32_t table, const gpugrad::GpuSpan<1>& output,
         const gpugrad::GpuSpan<1>& outputGradient, size_t frames, size_t windows) const = 0;
+
+    // The same on the processor, for one window: adds the gradient of the term to `gradient`. table: the WordsPerWindow() numbers of
+    // this window. Called by several threads together
+    virtual void AddGradient(std::span<const float> table, const float* output, float* gradient, size_t frames) const = 0;
 };
 }

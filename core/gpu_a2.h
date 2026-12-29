@@ -20,11 +20,10 @@
 
 #include "loss_module.h"
 #include "a2.h"
+#include "network.h"
 
 namespace pnam
 {
-constexpr size_t ReceptiveField = 6346;
-
 // Should the convolutions read their weights from uniform buffers? Same results but for rounding, only the speed changes: with
 // NVIDIA's driver it is faster (RTX 3070 Laptop, Full + Lite: +16% at 16 bits, +7% at 32), on an RX 7600 it is not.
 // BOLT_UNIFORM_WEIGHTS=0 or 1 decides for any card, to compare
@@ -35,26 +34,8 @@ inline bool UniformWeights(const gpugrad::GpuDevice& device)
     return device.GetInfo().Driver.starts_with("NVIDIA");
 }
 
-// Where the time of Step() goes, in summed microseconds
-struct StepTimes
-{
-    double write = 0;     // weights, zeroed gradients, positions (CPU)
-    double record = 0;    // command recording (CPU), when the capture changes
-    double submit = 0;    // submitting and waiting for the GPU
-    double gpu = 0;       // of which spent running on the GPU (timestamps)
-    double read = 0;      // gradients read back (CPU)
-};
-
-// The constants written in the recording of a step
-struct StepKey
-{
-    double scale = 0, weight = 0, emph = 0, pre = 0;
-    uint32_t shift = 0;
-    bool operator==(const StepKey&) const = default;
-};
-
 template <int Channels>
-class GpuA2
+class GpuA2 final : public Network
 {
     using Model = A2<Channels, gpugrad::GpuBackend>;
 
@@ -112,7 +93,7 @@ public:
     }
 
     // inputs: batch * (frames + ReceptiveField); outputs: batch * frames
-    void Forward(std::span<const float> weights, const float* inputs, float* outputs)
+    void Forward(std::span<const float> weights, const float* inputs, float* outputs) override
     {
         SetWeights(weights);
         context.ZeroGradients();
@@ -286,7 +267,7 @@ public:
     }
 
     // The output alone, for validation. outputs: batch * frames
-    void Predict(std::span<const float> weights, const size_t* starts, float* outputs)
+    void Predict(std::span<const float> weights, const size_t* starts, float* outputs) override
     {
         SetWeights(weights);
         context.ZeroGradients();

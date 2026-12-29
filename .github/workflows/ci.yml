@@ -37,15 +37,19 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target bolt capture_weights adam_step --parallel
+          cmake --build build --target bolt capture_weights adam_step cpu_step rms_level_test --parallel
       - name: How much each capture weighs, and Adam
         run: build/capture_weights && build/adam_step
+      - name: The processor against the GPU, and the modules
+        run: build/cpu_step && build/rms_level_test
       - name: Job format and checks
         run: python3 tests/check_job.py build/bolt
       - name: bolt new
         run: python3 tests/check_job.py build/bolt --new
       - name: Training, pause, resume, errors
         run: python3 tests/check_job.py build/bolt --train
+      - name: The same trainings on the processor
+        run: PNAM_GPU=cpu python3 tests/check_job.py build/bolt --train
       - name: Does it still learn the same way, and twice the same?
         run: setarch -R python3 tests/regression.py build/bolt --exact    # -R: see regression.py
 
