@@ -47,8 +47,8 @@
 <text x="437" y="813.5" text-anchor="middle" font-size="13.5" fill="#1b1f24">reads its own names</text>
 <polyline points="163,706 163,762" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
 <polyline points="437,706 437,762" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
-<line x1="600" y1="24" x2="600" y2="850" stroke="#d0d7de" stroke-width="1.5"/>
-<text x="630" y="44" font-size="22" font-weight="700" fill="#1b1f24">Proposal</text><text x="630" y="68" font-size="14.5" fill="#57606a">One kind of job: ParaNAM Trainer translates its own settings</text>
+<line x1="600" y1="24" x2="600" y2="832" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="630" y="44" font-size="22" font-weight="700" fill="#1b1f24">Proposal</text><text x="630" y="68" font-size="14.5" fill="#57606a">One job in common: ParaNAM Trainer translates its own settings</text>
 <rect x="630" y="312" width="540" height="262" rx="12" fill="#f5f9fe" stroke="#1f5fa8" stroke-width="1.5"/><text x="644" y="336" font-size="15" font-weight="700" fill="#1f5fa8">Bolt</text>
 <rect x="648.0" y="92" width="230" height="46" rx="7" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
 <text x="763" y="120.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">studio, bolt new</text>
@@ -71,10 +71,9 @@
 <text x="900" y="688.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">progress.json</text>
 <rect x="648.0" y="766" width="230" height="46" rx="7" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
 <text x="763" y="794.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">studio</text>
-<rect x="922.0" y="766" width="230" height="84" rx="7" fill="#fff0e0" stroke="#c25e00" stroke-width="2" stroke-dasharray="7 4"/>
-<text x="1037" y="794.0" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">ParaNAM Trainer</text>
-<text x="1037" y="813.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">reads Bolt's names,</text>
-<text x="1037" y="832.0" text-anchor="middle" font-size="13.5" fill="#1b1f24">adds its own metadata</text>
+<rect x="922.0" y="766" width="230" height="66" rx="7" fill="#fff0e0" stroke="#c25e00" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="1037" y="794.5" text-anchor="middle" font-size="16" font-weight="600" fill="#1b1f24">ParaNAM Trainer</text>
+<text x="1037" y="813.5" text-anchor="middle" font-size="13.5" fill="#1b1f24">reads the same files</text>
 <polyline points="763,706 763,762" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
 <polyline points="1037,706 1037,762" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>
 <polyline points="900,274 900,342" fill="none" stroke="#1b1f24" stroke-width="1.6" marker-end="url(#head)"/>

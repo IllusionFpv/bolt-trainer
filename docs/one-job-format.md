@@ -6,7 +6,8 @@ To be agreed with ParaNAM Trainer.
 ## In short
 
 Today Bolt reads two kinds of job: its own (`job.json`, [job.md](job.md)) and ParaNAM Trainer's (`spec.json` + `fast-cpu-template.json`).
-Both end in the same engine. The proposal: ParaNAM Trainer translates its settings into `job.json`, and in the end Bolt reads only that.
+Both end in the same engine. The proposal: `job.json` becomes the job of both projects. ParaNAM Trainer translates its settings into it, and in the end Bolt reads
+only that.
 
 ![Today Bolt has two readers; in the proposal ParaNAM Trainer writes job.json and Bolt has one](one-job-format.svg)
 
@@ -25,6 +26,18 @@ Both end in the same engine. The proposal: ParaNAM Trainer translates its settin
 are compared, and no user ever has to move from one to the other. After the release, both would have to stay for the trainings left half done.
 
 What it costs: 0.11 comes out later; the translation has to be written and tested in ParaNAM Trainer, and the places that read Bolt's files must follow the new names.
+
+## One job in common
+
+`job.json` holds final values (rates, loss, captures), not the presets or the settings of one program. It is documented, has a version, and the studio and
+`bolt new` write it already. A third format, new for both, would need two translations instead of one. For it to be the job of both, three
+agreements:
+
+1. **Either side can ask for a new key**, or add it to Bolt with a pull request. What it means is written in [job.md](job.md) before anyone uses it.
+2. **Who does not use a key does not notice it.** New keys are optional, and without them a job trains as before. If an old job would be read in another way,
+   `version` changes.
+3. **Each program has a space of its own.** `metadata` is copied into the model as it is, so ParaNAM Trainer can keep its settings there, for example in
+   `metadata.paranam`. Bolt does not look at them. Only `metadata.training`, `date`, `loudness` and `gain` are written by Bolt. This works today.
 
 ## What `job.json` lacks
 
@@ -48,8 +61,8 @@ module `rms_level`), `deterministic_training` (nothing changes).
 
 1. **Names of the files.** With `job.json` Bolt writes `model.pnam` or `model.nam`, `checkpoint.bin` and `progress.json`, all in the job folder, instead of
    `member-0/...`, `pnam-resume.bin` and `resume-0.json`. Either ParaNAM Trainer reads the new names, or it moves the files itself.
-2. **Metadata of the model.** `advanced_training` is copied from the settings of ParaNAM Trainer. With `job.json` the model has Bolt's
-   `recipe`: ParaNAM Trainer would add its own part when it takes the model.
+2. **Metadata of the model.** Today `advanced_training` is in `metadata.training`. With `job.json` that part has Bolt's `recipe`, and the settings of ParaNAM
+   Trainer would be in its own space (third agreement): whatever reads them from a model must look in both places.
 3. **Networks made by a module.** For FiLM and the trainable IR the template gives the module its starting model. In `job.json` Bolt makes the model
    itself, from the kinds it knows. A module that needs another starting model needs a place for it in the job.
 4. **Initial weights.** Bolt makes them from the seed; the numbers are not those of the template. `training.initial_weights` takes them from a file, so
