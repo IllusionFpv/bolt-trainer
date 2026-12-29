@@ -12,6 +12,14 @@ Bolt is distributed under the GPL-3.0 (`LICENSE`). It uses or derives from:
 | [neural-amp-modeler-parametric](https://github.com/phillipmself/neural-amp-modeler-parametric) by phillipmself | parametric NAMs and HyperA2 | MIT |
 | [ParaNAM Trainer](https://github.com/DLC86/paranam-trainer) by DLC86 | `.pnam` format and export, hypernetwork and Adam (`core/hypernet.h`), choice of the best epoch (`core/selection.h`), training and initial weight rules, jobs that Bolt can still read | MIT |
 
+Only in the zip for macOS, as they come in LunarG's [Vulkan SDK](https://vulkan.lunarg.com) (their licenses are in `resources/licenses-macos`):
+
+| Project | What | License |
+|---|---|---|
+| [Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) by Khronos | finds the driver | Apache-2.0 |
+| [MoltenVK](https://github.com/KhronosGroup/MoltenVK) by Khronos, with SPIRV-Cross, SPIRV-Tools and cereal inside | driver, Vulkan on Metal | Apache-2.0, cereal BSD-3-Clause |
+| [KosmicKrisp](https://docs.mesa3d.org/drivers/kosmickrisp.html) by LunarG and Google, part of Mesa | driver, Vulkan on Metal | MIT |
+
 Ideas used here, without their code:
 
 - [ParametricNAM-Capture](https://github.com/Faverooo/ParametricNAM-Capture) by Faverooo: the Dual File ESR loss.

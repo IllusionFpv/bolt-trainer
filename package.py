@@ -38,7 +38,8 @@ def mac_vulkan(build: Path) -> dict:
     if not os.environ.get("VULKAN_SDK"):
         raise SystemExit("VULKAN_SDK: the Vulkan SDK is needed, with MoltenVK and KosmicKrisp")
     sdk = Path(os.environ["VULKAN_SDK"])
-    files = {"vulkan/libvulkan.1.dylib": (sdk / "lib/libvulkan.1.dylib").resolve(), "licenses/vulkan-sdk.txt": sdk.parent / "Licenses/LICENSE.txt"}
+    files = {"vulkan/libvulkan.1.dylib": (sdk / "lib/libvulkan.1.dylib").resolve()}
+    files |= {f"licenses/macos/{p.name}": p for p in sorted((ROOT / "resources/licenses-macos").glob("*.txt"))}
     for driver in MAC_DRIVERS:
         found = [p for p in sorted((sdk / "share/vulkan/icd.d").glob("*.json")) if driver in p.name.lower()]
         if not found:
