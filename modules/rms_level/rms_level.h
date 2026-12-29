@@ -9,15 +9,13 @@
 #include <cmath>
 #include <numbers>
 
-#include "../loss_module.h"
+#include "module.h"
 
-namespace pnam::modules
+namespace pnam::modules::rms_level
 {
 class RmsLevel : public LossModule
 {
 public:
-    static constexpr double DefaultWeight = 0.01, DefaultMinimum = -58;    // ParaNAM Trainer's
-
     // minimum: dBFS; windows with a quieter target do not count
     RmsLevel(double weight, double minimum) : weight(weight), minimum(minimum) {}
 
@@ -74,5 +72,13 @@ private:
     }
 
     double weight, minimum;
+};
+
+// The defaults are ParaNAM Trainer's
+inline const Module Declared = {
+    "RMS level loss", "the level of each window must be that of the target", false,
+    { { "weight", 0, 1, 0.01, "", "of this term in the loss" },
+      { "minimum", -120, -1, -58, "dBFS", "windows with a quieter target do not count" } },
+    [](std::span<const double> v) -> std::unique_ptr<LossModule> { return std::make_unique<RmsLevel>(v[0], v[1]); }
 };
 }

@@ -18,7 +18,7 @@
 #include "GpuGraph.h"
 #include "GpuMrStft.h"
 
-#include "../modules/loss_module.h"
+#include "loss_module.h"
 #include "a2.h"
 
 namespace pnam

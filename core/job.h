@@ -19,6 +19,7 @@
 
 #include "job_data.h"
 #include "loss.h"
+#include "modules.h"
 
 namespace pnam
 {
@@ -385,12 +386,15 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     if (samples != Samples::None)    // bolt watch only looks: it may be a training of ParaNAM Trainer itself
         RefuseUnsupported(spec, payload);
     job.waveform = learning.value("waveform_loss", "mse");
+    Json wanted = learning.value("bolt_modules", Json::object());    // for the modules ParaNAM Trainer has no names for
     if (job.waveform == "dual_file_esr_level" && !job.isStatic)    // the ESR, plus modules/rms_level
     {
         job.waveform = "dual_file_esr";
-        job.rmsLevelWeight = learning.value("rms_level_weight", 0.01);
-        job.rmsLevelMinimum = learning.value("rms_level_min_rms_dbfs", -58.0);
+        if (const double weight = learning.value("rms_level_weight", 0.01); weight != 0)
+            wanted["rms_level"] = { { "weight", weight }, { "minimum", learning.value("rms_level_min_rms_dbfs", -58.0) } };
     }
+    job.modules = ReadModules(wanted, job.isStatic, "bolt_modules",
+        [](const std::string& where, const std::string& what) { Require(false, where + ": " + what); });
     Require(job.waveform == "mse" || job.waveform == "dual_file_esr", "waveform_loss " + job.waveform + " (only mse, dual_file_esr and dual_file_esr_level)");
     job.preEmphasis = learning.value("dual_pre_emphasis", 0.85);
     job.floorDb = learning.value("dual_floor_db", 30.0);

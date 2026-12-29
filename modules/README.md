@@ -2,9 +2,23 @@
 
 Functions that Bolt can do without. Each one is in a folder of its own and is off unless the job asks for it.
 
-| Module | What it does | In the job |
-|---|---|---|
-| [rms_level](rms_level/rms_level.h) | loss: the level of each window must be that of the target | `loss.rms_level_weight`, `loss.rms_level_minimum` |
+| Module | What it does |
+|---|---|
+| [rms_level](rms_level/rms_level.h) | loss: the level of each window must be that of the target |
+
+In the job they are in `training.modules`: `{"rms_level": {"weight": 0.01}}`. `bolt help modules` lists those inside the program, with their
+options; from the command line, `--set modules.rms_level.weight=0.01`.
+
+## Modules of another project
+
+A module does not have to be in this repository. Bolt is built with a second folder, laid out like this one:
+
+```
+build.cmd BUILD ..\my-app\modules                        (Windows)
+cmake -S . -B build -DBOLT_MODULES_DIR=/path/to/modules   (everywhere)
+```
+
+Nothing in Bolt changes. A job that asks for one of them is refused by a Bolt that was built without it.
 
 ## The rules
 

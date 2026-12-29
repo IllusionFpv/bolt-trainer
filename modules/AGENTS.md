@@ -5,9 +5,10 @@ of ParaNAM Trainer are still missing.
 
 ## Before starting
 
-- Work inside `modules/YOUR_MODULE/`. The files to touch outside it are listed below: a change anywhere else means that the interface is
-  not enough. Then stop and open an issue on Bolt: the interface is changed there first, on its own.
-- One module for each pull request, towards the branch `dev` of Bolt.
+- **Work only inside the folder of your module**, `NAME/`: in Bolt's `modules/`, or in the modules folder of your own project (README.md,
+  "Modules of another project"). Bolt finds it by itself. If something else in Bolt has to change, the interface is not enough: stop and
+  open an issue on Bolt; the interface is changed there first, on its own.
+- For a module that goes into Bolt: one for each pull request, towards the branch `dev`.
 - Code taken from another project keeps its copyright line, its license and a link. Bolt is GPL-3.0-only: MIT code can come in.
 
 ## Rules that are checked
@@ -18,6 +19,16 @@ of ParaNAM Trainer are still missing.
 3. **The definition is in one place**, the comment at the top of the class: the formula, its units, what is averaged over what, what
    happens with silent captures. If it comes from ParaNAM Trainer, the file and the version it was read from.
 4. **The test does not copy the kernel.** It compares the gradient with the derivative of the loss, computed on the CPU in double.
+
+## How a module presents itself: `Declared`
+
+`NAME/NAME.h` defines `pnam::modules::NAME::Declared`, a [`Module`](module.h): title, one line of description, whether it is also for static
+models, the options (name, limits, default, unit, description) and the function that makes it from their values. The name of the module is
+that of the folder: `a-z`, `0-9` and `_`.
+
+From there Bolt reads `training.modules.NAME` in the job, refuses wrong values and unknown options, shows the module on the screen and in
+`bolt help modules`, and writes it in the metadata of the model. In a job of ParaNAM Trainer (`spec.json`) the same object goes in
+`learning.bolt_modules`: `{"NAME": {"OPTION": number}}`. Options are numbers: for yes or no use 0 and 1.
 
 ## A term of the loss: `LossModule`
 
@@ -45,22 +56,18 @@ What to know:
 - **The gradient is that of the loss of the batch**, mean included. Bolt sums it over the windows and does not divide again.
 - The same object serves Lite, Full and both GPUs: `Prepare()` and `Record()` are `const` and keep nothing.
 
-Files, in order:
+Files of a module:
 
 | File | What |
 |---|---|
-| `modules/NAME/NAME.h` | the class |
-| `modules/NAME/NAME.comp` | the kernel. The name of the file is the one for `Dispatch()`; `#include "common.glsl"` gives `arena[]` |
-| `modules/NAME/test.cpp` | the test, exit code 1 if it fails |
-| `CMakeLists.txt` | the kernel in `CPUGRAD_EXTERNAL_SHADERS` (a list, separated by `;`), the test like `rms_level_test` |
-| `core/job_data.h` | the settings in `Job`, with the value that means "off" |
-| `core/bolt_job.h` | the keys in `ReadTraining()`, with their limits |
-| `core/modules.h` | the module, only if it is on |
-| `core/job.h` | the same settings from a job of ParaNAM Trainer |
-| `cli/bolt.cpp` | a row in `bolt help recipe` and one in `Recipe()` |
-| `docs/job.md`, `modules/README.md`, `modules/OPTIONS.md` | the documentation |
-| `tests/check_job.py` | wrong values, refused |
-| `tests/regression.py`, `regression.json` | a training with the module on: only the new case is added, the others stay as they are |
+| `NAME/NAME.h` | the class and `Declared`, in the namespace `pnam::modules::NAME`. It includes `"module.h"` |
+| `NAME/NAME.comp`, `NAME/NAME_*.comp` | the kernels: the name of the file is the one for `Dispatch()` and starts with that of the module. `#include "common.glsl"` gives `arena[]` |
+| `NAME/test.cpp` | the test, exit code 1 if it fails; built as `NAME_test` |
+
+After adding or removing a folder, run the build again from the start of `build.cmd` (or `cmake -S . -B build`).
+
+For a module inside Bolt, also: a row in `modules/README.md` and `modules/OPTIONS.md`, and a training with the module on in
+`tests/regression.py` (only the new case is added to `regression.json`).
 
 ## Other kinds of module
 
@@ -70,8 +77,9 @@ inside a module: open an issue with what it needs.
 ## Checking
 
 ```
-build.cmd BUILD                                     (Linux: cmake, see README.md)
-BUILD/rms_level_test                                the gradient; needs a GPU or a software Vulkan
+build.cmd BUILD [MODULES_FOLDER]                    (Linux: cmake, see README.md)
+BUILD/bolt.exe help modules                         is it there?
+BUILD/NAME_test                                     the gradient; needs a GPU or a software Vulkan
 python tests/check_job.py BUILD/bolt.exe            then with --new, then with --train
 python tests/regression.py BUILD/bolt.exe --exact   the old cases must be at 0.00% on the machine of the reference, within 1% elsewhere
 BUILD/bolt.exe bench                                before and after, on the same card with nothing else running

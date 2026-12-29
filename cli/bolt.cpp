@@ -21,6 +21,7 @@
 //       loudness and gain measured again; --out: writes copies of the models with the new numbers
 // bolt bench [--gpus 1|2] [--seconds N] [--json]    how fast this card trains: needs no job
 // bolt help recipe    the names and the values of --set
+// bolt help modules   the modules inside this program (modules/README.md)
 // bolt --version
 // Exit code: 0 finished, paused or stopped; 1 error; 2 wrong command; 3 invalid job.
 //
@@ -173,8 +174,16 @@ std::vector<std::string> Recipe(const pnam::Job& job)
     else if (job.levelExponent != 0)
         loss += std::format(" (level exponent {:g})", job.levelExponent);
     rows.push_back(loss);
-    if (job.rmsLevelWeight > 0)
-        rows.push_back(std::format("RMS level loss: {:g}, targets above {:g} dBFS", job.rmsLevelWeight, job.rmsLevelMinimum));
+    for (const pnam::ModuleChoice& choice : job.modules)
+    {
+        std::string row = choice.module->title;
+        for (size_t i = 0; i < choice.values.size(); i++)
+        {
+            const pnam::modules::Option& option = choice.module->options[i];
+            row += std::format("{} {} {:g}{}{}", i ? "," : ":", option.name, choice.values[i], *option.unit ? " " : "", option.unit);
+        }
+        rows.push_back(row);
+    }
     rows.push_back("MRSTFT: " + (job.mrstftWeight > 0 ? std::format("{:g}, {} spectral convergence", job.mrstftWeight, job.spectralConvergence ? "with" : "without") : "off"));
     return rows;
 }
@@ -649,7 +658,7 @@ int Usage()
                          "       bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]\n"
                          "       bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]\n"
                          "       bolt bench [--gpus 1|2] [--seconds N] [--json]\n"
-                         "       bolt help recipe\n"
+                         "       bolt help recipe | modules\n"
                          "       bolt --version\n");
     return 2;
 }
@@ -678,19 +687,35 @@ hypernetwork_rate.factor    0 to 1                       0.994
 hypernetwork_rate.every     steps, above 0               from the data (2)
 loss.waveform               mse, dual_file_esr           dual_file_esr
 loss.level_exponent         0 to 10, 0 = off             0
-loss.rms_level_weight       0 to 1, 0 = off (4)          0
-loss.rms_level_minimum      -120 to -1 dBFS              -58
 loss.pre_emphasis           0 to 1 (3)                   0
 loss.raw_weight             0 or more (3)                1
 loss.floor_db               0 to 300 (3)                 80
 loss.scale                  above 0 (3)                  1
 
 (1) more than 1024 with the MRSTFT    (2) follows batch and window    (3) only with dual_file_esr
-(4) ParaNAM Trainer uses 0.01
 Every "every" steps the learning rate is multiplied by "factor". Epochs and precision have their own options: --epochs N, --16bit.
+The modules have their own list: bolt help modules.
 
 Example: bolt train input.wav my-amp.wav --16bit --epochs 200 --set seed=1 --set loss.spectral_weight=0.001
 )");
+    return 0;
+}
+
+// bolt help modules: the modules inside this program, as they declare themselves
+int ModulesHelp()
+{
+    std::printf("Modules: what Bolt can do besides the usual training. Each one is off unless the job names it, in \"modules\" of \"training\"\n"
+                "or with --set modules.NAME.OPTION=VALUE; the options left out take their default.\n");
+    for (const pnam::ListedModule& listed : pnam::AllModules())
+    {
+        std::printf("\n%s: %s, %s%s\n", listed.name, listed.module->title, listed.module->about, listed.module->forStatic ? "" : " (only for parametric models)");
+        for (const pnam::modules::Option& option : listed.module->options)
+            std::printf("  %-34s  %-22s  default %-8s  %s\n", std::format("modules.{}.{}", listed.name, option.name).c_str(),
+                std::format("{:g} to {:g}{}{}", option.low, option.high, *option.unit ? " " : "", option.unit).c_str(),
+                std::format("{:g}", option.standard).c_str(), option.about);
+    }
+    if (pnam::AllModules().empty())
+        std::printf("\nThis program was built without modules.\n");
     return 0;
 }
 
@@ -1202,7 +1227,7 @@ int main(int argc, char** argv)
         return 0;
     }
     if (args[0] == "help" || args[0] == "--help")
-        return args.size() == 2 && args[1] == "recipe" ? RecipeHelp() : (Usage(), args.size() == 1 ? 0 : 2);
+        return args.size() == 2 && args[1] == "recipe" ? RecipeHelp() : args.size() == 2 && args[1] == "modules" ? ModulesHelp() : (Usage(), args.size() == 1 ? 0 : 2);
 
     if (args[0] == "eval")
         return Eval({ args.begin() + 1, args.end() });

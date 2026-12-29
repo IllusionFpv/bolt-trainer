@@ -135,8 +135,12 @@ BROKEN = [
     ("batch not an integer", lambda j: j["training"].update(batch=4.5), ["batch", "integer"]),
     ("number as text", lambda j: j["training"].update(batch="4"), ["batch"]),
     ("unknown loss", lambda j: j["training"].update(loss={"waveform": "esr", "spectral_weight": 0}), ["esr"]),
-    ("RMS level loss, weight", lambda j: j["training"]["loss"].update(rms_level_weight=2), ["rms_level_weight"]),
-    ("RMS level loss, minimum", lambda j: j["training"]["loss"].update(rms_level_minimum=0), ["rms_level_minimum"]),
+    ("module, value too high", lambda j: j["training"].update(modules={"rms_level": {"weight": 2}}), ["modules.rms_level.weight", "between 0 and 1"]),
+    ("module, value not a number", lambda j: j["training"].update(modules={"rms_level": {"minimum": "-58"}}), ["modules.rms_level.minimum"]),
+    ("module, unknown option", lambda j: j["training"].update(modules={"rms_level": {"wait": 0.1}}), ["modules.rms_level", "wait"]),
+    ("module that is not there", lambda j: j["training"].update(modules={"rms_levels": {}}), ["no module", "rms_levels", "it has: "]),
+    ("module, not an object", lambda j: j["training"].update(modules={"rms_level": 0.1}), ["modules.rms_level", "object"]),
+    ("modules, not an object", lambda j: j["training"].update(modules=["rms_level"]), ["training.modules", "object"]),
     ("mse with dual_file_esr parameters", lambda j: j["training"]["loss"].update(waveform="mse"), ["pre_emphasis"]),
     ("short window with the spectral loss", lambda j: j["training"].update(window=1024), ["window"]),
     ("width", lambda j: j["model"].update(widths=["nano"]), ["widths"]),
@@ -446,7 +450,7 @@ BROKEN_STATIC = [
     ("rate of the hypernetwork", lambda j: j["training"].update(hypernetwork_rate={"start": 0.001}), ["hypernetwork_rate"]),
     ("other loss", lambda j: j["training"]["loss"].update(waveform="dual_file_esr"), ["training.loss", "dual_file_esr"]),
     ("weighed by level", lambda j: j["training"]["loss"].update(level_exponent=1), ["level_exponent"]),
-    ("with the RMS level loss", lambda j: j["training"]["loss"].update(rms_level_weight=0.01), ["rms_level_weight"]),
+    ("module for parametric models", lambda j: j["training"].update(modules={"rms_level": {}}), ["rms_level", "parametric"]),
     ("Linear Volume", lambda j: j.update(linear_volume=CURVE), ["linear_volume"]),
     ("silent validation", lambda j: j["data"]["validation"][0].update(file="zero.wav"), ["silent"]),
     ("short window with the spectral loss", lambda j: j["training"].update(window=1024), ["window"]),
@@ -549,6 +553,8 @@ REFUSED = [
     ("learning.synthetic_mute_loss_weight", 2.0, "synthetic_mute_loss_weight"),
     ("preferences.advanced_training.optimizer", "AdamW", "only Adam"),
     ("learning.snr_weighted_loss_normalization", True, "snr_weighted_loss_normalization"),
+    ("learning.bolt_modules", {"nothing": {}}, "no module"),
+    ("learning.bolt_modules", {"rms_level": {"weight": 9}}, "bolt_modules.rms_level.weight"),
 ]
 
 
@@ -585,6 +591,8 @@ def refusing(exe, test, folder: Path) -> None:
         test(f"ParaNAM job: {path} = {value} refused", code == 3 and "not supported" in text and word in text, text)
     code, text = said([("model.check_nonfinite_gradients", True)])
     test("ParaNAM job: the gradient check is always there", "nonfinite" not in text, text)
+    code, text = said([("learning.waveform_loss", "dual_file_esr_level"), ("learning.rms_level_weight", 9)])
+    test("ParaNAM job: dual_file_esr_level is the module rms_level", code == 3 and "rms_level.weight" in text, text)
     code, text = said([REFUSED[0][:2], REFUSED[3][:2]])
     test("ParaNAM job: all of them in one go", "a2_activation" in text and "trainable_ir_taps" in text, text)
     code, text = said([("model.loss.mrstft_weight", 0), next(r[:2] for r in REFUSED if r[0] == "model.loss.mrstft_floor_dbfs")])
@@ -800,14 +808,14 @@ def making(exe) -> Tests:
         flat = lambda values, name="": {k: v for key, value in values.items() for k, v in
                                        (flat(value, f"{name}{key}.") if isinstance(value, dict) else {name + key: value}).items()}
         recipe, static = flat(usual["training"]), flat(new(one, "--force")[1]["training"])
-        test("help recipe: every value of a job", r.returncode == 0 and set(recipe) - {"epochs", "half_precision"} == {n for n, _, _ in rows} - {"loss.level_exponent", "loss.spectral_convergence", "loss.rms_level_weight", "loss.rms_level_minimum"},
+        test("help recipe: every value of a job", r.returncode == 0 and set(recipe) - {"epochs", "half_precision"} == {n for n, _, _ in rows} - {"loss.level_exponent", "loss.spectral_convergence"},
              set(recipe) ^ {n for n, _, _ in rows})
         for name, values, default in rows:
             if name.endswith(".every"):
                 continue
             said = dict(re.findall(r"(static|parametric): ([^;]+)", default)) or {"static": default, "parametric": default}
             read = lambda text: json.loads(text) if re.match(r"[-\d]|null|true", text) else text
-            test(f"help recipe: default of {name}", read(said["parametric"]) == recipe.get(name, {"loss.spectral_convergence": True, "loss.rms_level_minimum": -58}.get(name, 0)) and (name not in static or r.stdout.index("\n" + name) > r.stdout.index("Only for parametric") or read(said["static"]) == static[name]),
+            test(f"help recipe: default of {name}", read(said["parametric"]) == recipe.get(name, name == "loss.spectral_convergence" or 0) and (name not in static or r.stdout.index("\n" + name) > r.stdout.index("Only for parametric") or read(said["static"]) == static[name]),
                  (default, recipe.get(name), static.get(name)))
             limits = re.match(r"([\d.]+) to ([\d.]+)", values)
             if limits:
@@ -815,6 +823,15 @@ def making(exe) -> Tests:
                 refused = [new(plain, "--force", "--set", f"{name}={v}")[0] for v in (float(limits[1]) - 1, float(limits[2]) + 1)]
                 said_so = lambda r: name.split(".")[-1] + ": must be" in r.stderr
                 test(f"help recipe: limits of {name}", not any(map(said_so, accepted)) and all(map(said_so, refused)), [q.stderr for q in accepted + refused])
+        # bolt help modules: the same for what the modules declare
+        r = run(exe, "help", "modules")
+        rows = re.findall(r"^  (modules\.\S+) +([-\d.e]+) to ([-\d.e]+)(?: \S+)? +default (\S+)", r.stdout, re.M)
+        test("help modules: there are some", r.returncode == 0 and "modules.rms_level.weight" in [row[0] for row in rows], r.stdout + r.stderr)
+        for name, low, high, default in rows:
+            good = [new(plain, "--force", "--set", f"{name}={v}")[0] for v in (low, high, default)]
+            bad = [new(plain, "--force", "--set", f"{name}={v}")[0] for v in (float(low) - 1, float(high) + 1)]
+            test(f"help modules: limits of {name}", all(q.returncode == 0 for q in good) and all(q.returncode == 3 and f"{name}: must be" in q.stderr for q in bad),
+                 [q.stderr for q in good + bad])
         test("help", run(exe, "help").returncode == 0 and run(exe, "help", "what").returncode == 2)
         r = run(exe, "train", one, "--set", "seed=1")
         test("set: not on a job that is there", r.returncode == 2 and "job.json" in r.stderr, r.stderr)

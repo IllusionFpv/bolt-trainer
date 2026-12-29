@@ -51,7 +51,7 @@ int main()
     gpugrad::GpuSpan<1> out, gradient;
     context->GetBufferArena().GetBuffer(out, Frames);
     context->GetBufferArena().GetBuffer(gradient, Frames);
-    const pnam::modules::RmsLevel module(Weight, Minimum);
+    const pnam::modules::rms_level::RmsLevel module(Weight, Minimum);
     std::vector<float> table(Windows * module.WordsPerWindow());
     const uint32_t at = context->GetBufferArena().Allocate(table.size());
 

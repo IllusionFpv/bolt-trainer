@@ -44,6 +44,16 @@ struct Capture
     bool synthetic = false;
 };
 
+namespace modules { struct Module; }
+
+// A module the job asks for, with a value for each of its options (core/modules.h)
+struct ModuleChoice
+{
+    std::string name;
+    const modules::Module* module;
+    std::vector<double> values;
+};
+
 struct Job
 {
     // Bolt's job (job.json): its own output file names; false = ParaNAM Trainer's job, with the files its followers look for
@@ -72,7 +82,7 @@ struct Job
     double preEmphasis = 0.85, rawWeight = 1, floorDb = 30, lossScale = 1;    // dual_file_esr only
     double levelExponent = 0;    // weight of each capture for its level (0 = none)
     bool muteReference = false;  // synthetic silent captures count as if they were at -18 dBFS
-    double rmsLevelWeight = 0, rmsLevelMinimum = -58;    // modules/rms_level: 0 = without; dBFS
+    std::vector<ModuleChoice> modules;    // only those that are on
     uint32_t seed = 938;
     bool half = false;    // 16-bit activations and layer gradients
 };

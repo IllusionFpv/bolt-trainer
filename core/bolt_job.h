@@ -18,6 +18,7 @@
 
 #include "gpu_a2.h"
 #include "job.h"
+#include "modules.h"
 
 namespace pnam
 {
@@ -635,9 +636,9 @@ private:
     void ReadTraining(const Json& t)
     {
         if (!(job.isStatic ? check.Keys(t, "training", { "epochs", "batch", "window", "network_rate", "loss" },
-                    { "seed", "half_precision", "weight_decay", "clip", "initial_weights" })
+                    { "seed", "half_precision", "weight_decay", "clip", "initial_weights", "modules" })
                 : check.Keys(t, "training", { "epochs", "batch", "window", "network_rate", "hypernetwork_rate", "loss" },
-                    { "seed", "half_precision", "weight_decay", "clip", "initial_weights" })))
+                    { "seed", "half_precision", "weight_decay", "clip", "initial_weights", "modules" })))
             return;
         job.epochs = check.Whole(t, "epochs", "training", 1, 1, 1000000);
         job.batch = check.Whole(t, "batch", "training", 16, 1, 1024);
@@ -649,6 +650,9 @@ private:
             job.clip = check.Number(t, "clip", "training", 0, 1e-9, 1e9);
         if (t.contains("initial_weights"))
             initialWeights = check.Text(t, "initial_weights", "training", "");
+        if (t.contains("modules"))
+            job.modules = ReadModules(t.at("modules"), job.isStatic, "training.modules",
+                [&](const std::string& where, const std::string& what) { check.Say(where, what); });
 
         auto rate = [&](const char* key, double& start, double& gamma, double& every)
             {
@@ -681,8 +685,8 @@ private:
             return;
         const bool dual = waveform == "dual_file_esr";
         if (!(dual ? check.Keys(loss, where, { "waveform", "spectral_weight", "pre_emphasis", "raw_weight", "floor_db", "scale" },
-                         { "spectral_convergence", "level_exponent", "mute_reference_level", "rms_level_weight", "rms_level_minimum" })
-                   : check.Keys(loss, where, { "waveform", "spectral_weight" }, { "spectral_convergence", "level_exponent", "mute_reference_level", "rms_level_weight", "rms_level_minimum" })))
+                         { "spectral_convergence", "level_exponent", "mute_reference_level" })
+                   : check.Keys(loss, where, { "waveform", "spectral_weight" }, { "spectral_convergence", "level_exponent", "mute_reference_level" })))
             return;
         job.waveform = waveform;
         ReadSpectral(loss, where);
@@ -692,8 +696,6 @@ private:
         job.lossScale = check.Number(loss, "scale", where, 1, 1e-12, 1e12);
         job.levelExponent = check.Number(loss, "level_exponent", where, 0, 0, 10);
         job.muteReference = check.Flag(loss, "mute_reference_level", where, false);
-        job.rmsLevelWeight = check.Number(loss, "rms_level_weight", where, 0, 0, 1);
-        job.rmsLevelMinimum = check.Number(loss, "rms_level_minimum", where, job.rmsLevelMinimum, -120, -1);
         job.advanced = t;
     }
 
