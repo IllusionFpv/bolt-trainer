@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: 2026 IllusionFpv
+# SPDX-License-Identifier: GPL-3.0-only
+# Mac with an Apple processor: build, tests, training on the processor, and the zip with the two Vulkan drivers (core/mac_driver.h).
+# Then the zip on macOS 26, training on the graphics card of the runner. That card is a virtual one: KosmicKrisp may not start on it.
+name: Mac
+
+on:
+  push:
+    branches: [mac]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Mac, with the zip
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      SDK: 1.4.370.0
+      SDK_SHA256: 9129b49478ec1712354b67b48bc862875cde6616eb8477a994c41b3d8aac8348
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Vulkan SDK, with MoltenVK and KosmicKrisp
+        run: |
+          file="$RUNNER_TEMP/sdk.zip"
+          curl -sSfL --retry 3 -o "$file" "https://sdk.lunarg.com/sdk/download/$SDK/mac/vulkansdk-macos-$SDK.zip"
+          echo "$SDK_SHA256  $file" | shasum -a 256 -c
+          unzip -q "$file" -d "$RUNNER_TEMP/sdk"
+          installer=$(ls -d "$RUNNER_TEMP"/sdk/*.app/Contents/MacOS/* | head -1)
+          # KosmicKrisp comes with the core component, MoltenVK has to be asked for: the installer says the names
+          "$installer" search '[Mm]olten|[Kk]osmic' | tee "$RUNNER_TEMP/components.txt" || true
+          components=$(sed -n 's/.* name="\([^"]*\)".*/\1/p' "$RUNNER_TEMP/components.txt" | sort -u)
+          "$installer" --root "$HOME/VulkanSDK" --accept-licenses --default-answer --confirm-command install $components
+          echo "VULKAN_SDK=$HOME/VulkanSDK/macOS" >> "$GITHUB_ENV"
+          echo "$HOME/VulkanSDK/macOS/bin" >> "$GITHUB_PATH"
+      - name: What the SDK has
+        run: |
+          ls -l "$VULKAN_SDK/lib" | grep -i 'vulkan\|molten\|kosmic'
+          for f in "$VULKAN_SDK"/share/vulkan/icd.d/*.json; do echo "$f"; cat "$f"; done
+          for f in "$VULKAN_SDK"/lib/{libvulkan.1,libMoltenVK,libvulkan_kosmickrisp}.dylib; do
+            echo "$f"; lipo -archs "$f"; otool -l "$f" | grep -A4 LC_BUILD_VERSION; otool -L "$f"; done || true
+          find "$HOME/VulkanSDK" -iname '*licen*' -o -iname '*notice*' -o -iname '*copying*' | head -60
+      - name: Build
+        run: |
+          which ninja || brew install -q ninja
+          clang++ --version
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target bolt capture_weights adam_step cpu_step --parallel -- -k 0
+          otool -L build/bolt
+      - name: How much each capture weighs, and Adam
+        run: build/capture_weights && build/adam_step
+      - name: Job format and checks
+        run: python3 tests/check_job.py build/bolt
+      - name: bolt new
+        run: python3 tests/check_job.py build/bolt --new
+      - name: Zip
+        run: |
+          python3 package.py
+          unzip -q build/bolt-macos-arm64.zip -d "$RUNNER_TEMP/zip"
+          ls -lR "$RUNNER_TEMP/zip/bolt/vulkan"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bolt-macos-arm64
+          path: build/bolt-macos-arm64.zip
+          if-no-files-found: error
+      - name: Training on the processor
+        run: PNAM_GPU=cpu python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --train
+      - name: How fast the processor is
+        run: '"$RUNNER_TEMP/zip/bolt/bolt" bench --device cpu'
+
+  card:
+    name: Mac, training on the graphics card with ${{ matrix.driver }}
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [auto, moltenvk]
+    env:
+      BOLT_VULKAN_DRIVER: ${{ matrix.driver }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: bolt-macos-arm64
+          path: build
+      - name: Unzip
+        run: unzip -q build/bolt-macos-arm64.zip -d "$RUNNER_TEMP/zip"
+      - name: KosmicKrisp alone (the virtual card may not have it)
+        run: BOLT_VULKAN_DRIVER=kosmickrisp "$RUNNER_TEMP/zip/bolt/bolt" bench --seconds 2 || true
+      - name: The card and its driver
+        run: '"$RUNNER_TEMP/zip/bolt/bolt" bench'
+      - name: Training, pause, resume, errors
+        run: python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --train

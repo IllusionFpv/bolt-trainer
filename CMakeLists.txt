@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 IllusionFpv
 # Bolt, a trainer for parametric NAMs. SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.19)
+# macOS: the oldest one it runs on (the library of C++ writes decimals from 13.3)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "")
 project(bolt VERSION 0.3.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -69,7 +71,11 @@ option(BOLT_PORTABLE "Linux: build for x86-64-v3 instead of this machine, and li
 add_library(pnam_core INTERFACE)
 target_include_directories(pnam_core INTERFACE core modules "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(pnam_core INTERFACE gpugrad)
-if (BOLT_PORTABLE AND NOT MSVC)
+if (APPLE)
+    if (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+        target_compile_options(pnam_core INTERFACE -mcpu=apple-m1)    # every Mac with an Apple processor
+    endif()
+elseif (BOLT_PORTABLE AND NOT MSVC)
     target_compile_options(pnam_core INTERFACE -march=x86-64-v3)
     target_link_options(pnam_core INTERFACE -static-libstdc++ -static-libgcc -s)
 elseif (CMAKE_CXX_COMPILER_ID MATCHES "Clang")

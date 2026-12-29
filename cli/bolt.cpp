@@ -33,7 +33,6 @@
 //   --order FILE     batches chosen by a file, one per line
 //   --model FILE     writes the model with its initial weights and tensor shapes, without a GPU (tests/check_job.py)
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -54,6 +53,7 @@
 #include "job.h"
 #include "lock.h"
 #include "new_job.h"
+#include "numbers.h"
 #include "wave.h"
 #include "screen.h"
 #include "stability.h"
@@ -1028,8 +1028,7 @@ bool ReadNewOptions(const std::vector<std::string>& args, size_t first, pnam::Ne
         if (option == "--skip-start")
         {
             double seconds = -1;
-            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), seconds, std::chars_format::fixed);
-            if (error != std::errc() || end != value.data() + value.size() || !(seconds >= 0 && seconds <= 1e6))
+            if (!pnam::ParseNumber(value, seconds, true) || !(seconds >= 0 && seconds <= 1e6))
             {
                 std::fprintf(stderr, "--skip-start: invalid value \"%s\", seconds are needed, for example 13\n", value.c_str());
                 return false;

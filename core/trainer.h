@@ -23,6 +23,7 @@
 #include "export.h"
 #include "gpu_a2.h"
 #include "job.h"
+#include "mac_driver.h"
 #include "modules.h"
 #include "optimizer.h"
 #include "selection.h"
@@ -75,6 +76,7 @@ inline std::unique_ptr<gpugrad::GpuDevice> OpenGpu()
 {
     try
     {
+        ChooseMacDriver();
         return std::make_unique<gpugrad::GpuDevice>();
     }
     catch (const std::exception& e)
