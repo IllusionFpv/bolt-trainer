@@ -42,14 +42,6 @@ on the processor (`Branch` in `core/hypernet.h`), so a module needs no kernel. N
   Bolt has two separate branches;
 - its layout in the job, in `checkpoint.bin` and in the `.pnam`, and the same in `bolt eval` and `stability`.
 
-## Inside the engine
-
-No module can do these: they change something that Bolt already has.
-
-| Option | What to do |
-|---|---|
-| `checkpoint_method`, `checkpoint_alpha`, `train_esr_every` | measure the ESR on the training captures too, and keep more than one candidate |
-
 ## The names of the modules
 
 `core/job.h` turns `dual_file_esr_level` into the module `rms_level`: the engine should not know the names of modules it does not

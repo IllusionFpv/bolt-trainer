@@ -57,6 +57,10 @@ struct ModuleChoice
     std::vector<double> values;
 };
 
+// How the epoch that becomes the model is chosen (core/selection.h)
+enum class Selection { Validation, Tolerance, Combined };
+constexpr const char* SelectionNames[] = { "validation", "tolerance", "combined" };
+
 struct Job
 {
     // Bolt's job (job.json): its own output file names; false = ParaNAM Trainer's job, with the files its followers look for
@@ -64,6 +68,11 @@ struct Job
     // Fingerprints of network and controls, and of the validations: resuming compares them with the checkpoint (0 = unknown)
     uint64_t signature = 0, validationSignature = 0;
     std::vector<Capture> train, validation;
+    // The end of the training captures, which no step sees: their ESR is measured too, every so many epochs. Empty: never
+    std::vector<Capture> trainCheck;
+    size_t trainCheckEvery = 1;
+    Selection selection = Selection::Validation;    // the others need trainCheck
+    double selectionAlpha = 0.75;                   // Combined: how much the validations count
     Json payload;            // the model with the initial weights, for the .pnam
     Json shapes;             // hypernetwork tensors of each network
     bool active[2] = { true, true };    // [Lite, Full]: which ones are trained and exported

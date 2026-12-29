@@ -10,7 +10,7 @@ Bolt is distributed under the GPL-3.0 (`LICENSE`). It uses or derives from:
 | [PNAM-Engine](https://github.com/DLC86/PNAM-Engine) by DLC86 | training on the processor (`core/cpu_a2.h`): how the gradients of cpugrad go back in the order of the weights | GPL-3.0 |
 | [neural-amp-modeler](https://github.com/sdatkinson/neural-amp-modeler) by Steven Atkinson | `.nam` format, loudness and gain computation, `resources/loudness_input.wav` | MIT (`resources/LICENSE.neural-amp-modeler`) |
 | [neural-amp-modeler-parametric](https://github.com/phillipmself/neural-amp-modeler-parametric) by phillipmself | parametric NAMs and HyperA2 | MIT |
-| [ParaNAM Trainer](https://github.com/DLC86/paranam-trainer) by DLC86 | `.pnam` format and export, hypernetwork and Adam (`core/hypernet.h`), training and initial weight rules, jobs that Bolt can still read | MIT |
+| [ParaNAM Trainer](https://github.com/DLC86/paranam-trainer) by DLC86 | `.pnam` format and export, hypernetwork and Adam (`core/hypernet.h`), choice of the best epoch (`core/selection.h`), training and initial weight rules, jobs that Bolt can still read | MIT |
 
 Ideas used here, without their code:
 

@@ -4,7 +4,9 @@
 // its trainings (vulkan_job.py, vforge) can follow this one too: progress.json, resume-0.json, command.json.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <string>
 
 #include "export.h"
@@ -65,14 +67,42 @@ public:
     void Skip(std::chrono::steady_clock::duration pause) { started += pause; }
 
     // full or lite: null if that width is not trained. best: the best ESR of Full (of Lite if it is the only one)
-    void Epoch(size_t epoch, const Json& full, const Json& lite, double bestFull)
+    // trainFull, trainLite: the ESR on the training captures, null if it was not measured at this epoch
+    void Epoch(size_t epoch, const Json& full, const Json& lite, double bestFull, const Json& trainFull = {}, const Json& trainLite = {})
     {
         const double mean = full.is_null() ? lite.get<double>() : lite.is_null() ? full.get<double>() : (full.get<double>() + lite.get<double>()) / 2;
         progress["esr_history"].push_back({ { "epoch", epoch }, { "full", full }, { "lite", lite }, { "mean", mean } });
+        TrainEsr(epoch, trainFull, trainLite);
         progress["completed_epoch"] = epoch;
         progress["epoch"] = epoch;
         progress["best_esr"] = bestFull;
         progress["resume_available"] = true;
+    }
+
+    // The ESR on the training captures at an epoch of the history; the last one said is also outside of it, with the best of them
+    void TrainEsr(size_t epoch, const Json& full, const Json& lite)
+    {
+        if (full.is_null() && lite.is_null())
+            return;
+        double lowest = INFINITY;
+        for (Json& record : progress["esr_history"])
+        {
+            if (record.value("epoch", (size_t)0) == epoch)
+            {
+                if (!full.is_null())
+                    record["train_full"] = full;
+                if (!lite.is_null())
+                    record["train_lite"] = lite;
+            }
+            const Json value = record.value("train_full", record.value("train_lite", Json()));
+            if (value.is_number())
+                lowest = std::min(lowest, value.get<double>());
+        }
+        if (!full.is_null())
+            progress["train_esr_full"] = full;
+        if (!lite.is_null())
+            progress["train_esr_lite"] = lite;
+        progress["best_train_esr"] = std::isfinite(lowest) ? Json(lowest) : Json();
     }
 
     // A reader may be holding the file open: a progress update that cannot be written must not stop the training. While it runs it is

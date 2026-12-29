@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "job_data.h"
+#include "network.h"
 #include "loss.h"
 #include "modules.h"
 
@@ -183,7 +184,25 @@ inline std::pair<long long, long long> Bounds(const Json& row, long long length,
     return { start, std::max(start, at("stop", length)) };
 }
 
-inline Capture LoadCapture(const Json& row, const Json& specs, int rate, const fs::path& dataDir)
+// The last files read, for captures one after the other that use the same ones
+struct LastWavs
+{
+    fs::path paths[2];
+    Vector samples[2];
+
+    const Vector& Get(size_t which, const fs::path& path, int rate)
+    {
+        if (paths[which] != path)
+        {
+            paths[which].clear();
+            samples[which] = ReadWav(path, rate);
+            paths[which] = path;
+        }
+        return samples[which];
+    }
+};
+
+inline Capture LoadCapture(const Json& row, const Json& specs, int rate, const fs::path& dataDir, LastWavs* last = nullptr)
 {
     auto path = [&](const char* key)
         {
@@ -192,12 +211,14 @@ inline Capture LoadCapture(const Json& row, const Json& specs, int rate, const f
         };
     Capture capture;
     capture.inputPath = path("x_path");
-    Vector x = ReadWav(capture.inputPath, rate), y = ReadWav(path("y_path"), rate);
-    Require(x.size() == y.size(), "input and output have different lengths");
+    LastWavs own;
+    LastWavs& wavs = last ? *last : own;
+    const Vector& allX = wavs.Get(0, capture.inputPath, rate);
+    const Vector& allY = wavs.Get(1, path("y_path"), rate);
+    Require(allX.size() == allY.size(), "input and output have different lengths");
 
-    const auto [start, stop] = Bounds(row, (long long)x.size(), rate);
-    x = Vector(x.begin() + start, x.begin() + stop);
-    y = Vector(y.begin() + start, y.begin() + stop);
+    const auto [start, stop] = Bounds(row, (long long)allX.size(), rate);
+    Vector x(allX.begin() + start, allX.begin() + stop), y(allY.begin() + start, allY.begin() + stop);
 
     const double delayValue = row.value("delay", 0.0);
     const long long delay = (long long)delayValue;
@@ -368,6 +389,21 @@ inline void RefuseUnsupported(const Json& spec, const Json& payload)
     Require(found.empty(), all);
 }
 
+// How the best epoch is chosen, and how often the ESR on the training captures is measured
+inline void ReadSelection(Job& job, const Json& spec)
+{
+    const Json& options = spec.at("preferences").at("advanced_training");
+    const Json method = options.value("checkpoint_method", Json("validation")), alpha = options.value("checkpoint_alpha", Json(0.75)),
+        every = options.value("train_esr_every", Json(1));
+    const auto name = std::find(std::begin(SelectionNames), std::end(SelectionNames), method.is_string() ? method.get<std::string>() : "");
+    Require(name != std::end(SelectionNames), "checkpoint_method (validation, tolerance or combined)");
+    Require(alpha.is_number() && alpha.get<double>() >= 0 && alpha.get<double>() <= 1, "checkpoint_alpha (0 to 1)");
+    Require(every.is_number_integer() && every.get<int64_t>() >= 1 && every.get<int64_t>() <= 10, "train_esr_every (1 to 10)");
+    job.selection = (Selection)(name - std::begin(SelectionNames));
+    job.selectionAlpha = alpha.get<double>();
+    job.trainCheckEvery = job.selection == Selection::Validation ? every.get<size_t>() : 1;    // the others need it at every epoch
+}
+
 // How much of the captures to load: nothing (only their number, the WAVs may even be gone), a check of the files, all of it
 enum class Samples { None, Check, All };
 
@@ -420,7 +456,8 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     const bool snr = learning.value("snr_weighted_loss_normalization", false) && !job.isStatic;
     // The app measures the noise before the training starts; null = it could not, and that capture counts in full
     Require(!snr || samples == Samples::None || learning.contains("snr_noise_powers"), "snr_weighted_loss_normalization without snr_noise_powers");
-    Require(options.value("checkpoint_method", "validation") == "validation", "checkpoint_method (only validation)");
+    if (!job.isStatic)    // a static model has a single capture: ParaNAM Trainer too only looks at its validation
+        ReadSelection(job, spec);
     const std::string flavor = options.value("a2_flavor", "packed");    // widths to train
     Require(flavor == "packed" || flavor == "full" || flavor == "lite", "a2_flavor " + flavor);
     job.active[0] = flavor != "full";    // Lite
@@ -507,6 +544,13 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     for (const Json& i : learning.value("synthetic_mute_train_indices", Json::array()))
         synthetic.insert(i.get<size_t>());
 
+    // The same captures as "train", in the same order, but only their last seconds
+    const Json checks = job.isStatic ? Json::array() : spec.at("data").value("train_evaluation", Json::array());
+    Require(checks.empty() || checks.size() == spec.at("data").at("train").size(), "train_evaluation with other captures than train");
+    const bool chunks = preferences.value("capture_type", "parametric") == "parametric"
+        && (preferences.value("signal_strategy", "") == "chunks" || preferences.value("input_mode", "") == "chunks");
+    LastWavs last;
+
     size_t done = 0;
     const size_t total = spec.at("data").at("train").size() + spec.at("data").at("validation").size();
     for (const char* split : { "train", "validation" })
@@ -530,7 +574,7 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
             }
             Json row = common;
             row.update(item);
-            Capture capture = LoadCapture(row, specs, rate, dataDir);
+            Capture capture = LoadCapture(row, specs, rate, dataDir, &last);
             Require(job.isStatic || capture.controls.size() == job.branches[0].widths.front(), "number of controls");
 
             if (training)
@@ -549,7 +593,24 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
                         Require(*capture.noise >= 0 && std::isfinite(*capture.noise), "snr_noise_powers of " + path);
                     }
                 }
+                const bool synthetic = capture.synthetic;
                 job.train.push_back(std::move(capture));
+                if (!checks.empty() && !synthetic)    // silence has no ESR
+                {
+                    Json check = common;
+                    check.update(checks.at(index - 1));
+                    if (chunks && check.contains("start_seconds") && !check["start_seconds"].is_null())
+                    {
+                        // The ESR starts exactly there: what fills the receptive field comes from before
+                        check["start_samples"] = (long long)(check["start_seconds"].get<double>() * rate) - (long long)ReceptiveField
+                            - std::max(0LL, -(long long)check.value("delay", 0.0));
+                        check.erase("start_seconds");
+                    }
+                    Capture end = LoadCapture(check, specs, rate, dataDir, &last);
+                    Require(end.target.size() > ReceptiveField, "train_evaluation: too short: " + check.at("y_path").get<std::string>());
+                    if (std::any_of(end.target.begin() + ReceptiveField, end.target.end(), [](float v) { return v != 0; }))
+                        job.trainCheck.push_back(std::move(end));
+                }
             }
             else
                 job.validation.push_back(std::move(capture));
@@ -559,6 +620,8 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     }
     if (samples == Samples::None)
         return job;
+    Require(job.selection == Selection::Validation || !job.trainCheck.empty(),
+        std::string("checkpoint_method ") + SelectionNames[(size_t)job.selection] + " without training captures to measure (train_evaluation)");
     if (job.isStatic)
     {
         NormalizeStatic(job);

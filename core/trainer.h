@@ -25,6 +25,7 @@
 #include "job.h"
 #include "modules.h"
 #include "optimizer.h"
+#include "selection.h"
 
 namespace pnam
 {
@@ -34,7 +35,8 @@ struct Data
     Vector values;
     std::vector<uint32_t> inputs, targets;    // start of each capture in the block
 
-    void Add(const std::vector<Capture>& captures, std::map<std::pair<std::string, size_t>, std::vector<uint32_t>>& seen)
+    // withTargets: false if only their ESR is measured, as that is done on the processor
+    void Add(const std::vector<Capture>& captures, std::map<std::pair<std::string, size_t>, std::vector<uint32_t>>& seen, bool withTargets = true)
     {
         for (const Capture& capture : captures)
         {
@@ -52,7 +54,8 @@ struct Data
             }
             inputs.push_back(at);
             targets.push_back((uint32_t)values.size());
-            values.insert(values.end(), capture.target.begin(), capture.target.end());
+            if (withTargets)
+                values.insert(values.end(), capture.target.begin(), capture.target.end());
         }
     }
 };
@@ -95,6 +98,7 @@ public:
         std::map<std::pair<std::string, size_t>, std::vector<uint32_t>> seen;
         data.Add(job.train, seen);
         data.Add(job.validation, seen);
+        data.Add(job.trainCheck, seen, false);
         data.values.resize(data.values.size() + job.frames + ReceptiveField);    // tail for the last windows
 
         if (!gpu)
@@ -301,15 +305,26 @@ public:
     }
 
     // Mean ESR of the validations, [Lite, Full]; only = a single network
-    std::pair<double, double> Validate(size_t only = 2)
+    std::pair<double, double> Validate(size_t only = 2) { return MeanEsr(job.validation, job.train.size(), only); }
+
+    // The same on the end of the training captures
+    std::pair<double, double> TrainEsr(size_t only = 2) { return MeanEsr(job.trainCheck, job.train.size() + job.validation.size(), only); }
+
+    bool TrainEsrDue(size_t done, size_t epochs) const
+    {
+        return !job.trainCheck.empty() && (done == 1 || done >= epochs || done % job.trainCheckEvery == 0);
+    }
+
+    // offset: where the captures start among those of the data
+    std::pair<double, double> MeanEsr(const std::vector<Capture>& captures, size_t offset, size_t only)
     {
         double sum[2] = { 0, 0 };
         size_t count = 0;
 
-        for (size_t v = 0; v < job.validation.size(); v++)
+        for (size_t v = 0; v < captures.size(); v++)
         {
-            const Capture& capture = job.validation[v];
-            const size_t c = job.train.size() + v, length = capture.target.size() - ReceptiveField;
+            const Capture& capture = captures[v];
+            const size_t c = offset + v, length = capture.target.size() - ReceptiveField;
             double energy = 0;
             for (size_t i = ReceptiveField; i < capture.target.size(); i++)
                 energy += (double)capture.target[i] * capture.target[i];
@@ -400,6 +415,26 @@ public:
             out.Floats(m);
             out.Floats(v);
         }
+        if (!job.trainCheck.empty())
+        {
+            out.Value(CheckpointTrainEsr);
+            out.Value((uint64_t)job.selection);
+            out.Value(job.selectionAlpha);
+            for (size_t side = 0; side < 2; side++)
+            {
+                out.Value(best[side].train);
+                out.Value(lowest[side]);
+                out.Value((uint64_t)candidates[side].size());
+                for (const Best& c : candidates[side])
+                {
+                    out.Value(c.esr);
+                    out.Value(c.train);
+                    out.Value(c.epoch);
+                    out.Value(c.level);
+                    out.Floats(c.chunk);
+                }
+            }
+        }
         WriteAtomic(path, out.bytes);
     }
 
@@ -439,6 +474,38 @@ public:
             in.Floats(moment.second, size);
             adam.moments.push_back(std::move(moment));
         }
+        Selection method = Selection::Validation;    // of the checkpoints without the last part
+        double alpha = job.selectionAlpha;
+        for (size_t side = 0; side < 2; side++)
+            lowest[side] = best[side].esr;
+        if (in.at < in.bytes.size())
+        {
+            uint64_t mark = 0, chosen = 0;
+            in.Value(mark);
+            Require(mark == CheckpointTrainEsr, "checkpoint in another format");
+            in.Value(chosen);
+            in.Value(alpha);
+            method = (Selection)chosen;
+            for (size_t side = 0; side < 2; side++)
+            {
+                uint64_t count = 0;
+                in.Value(best[side].train);
+                in.Value(lowest[side]);
+                in.Value(count);
+                candidates[side].clear();
+                for (uint64_t i = 0; i < count; i++)
+                {
+                    Best& c = candidates[side].emplace_back();
+                    in.Value(c.esr);
+                    in.Value(c.train);
+                    in.Value(c.epoch);
+                    in.Value(c.level);
+                    in.Floats(c.chunk, best[side].chunk.size());
+                }
+            }
+        }
+        if (method != job.selection || (method == Selection::Combined && alpha != job.selectionAlpha))
+            throw JobError({ "checkpoint of a training that chooses the best model in another way (checkpoint_method or checkpoint_alpha changed): " + Utf8(path) });
         epoch = done;
         updates = applied;
         adam.step = steps;
@@ -452,13 +519,34 @@ public:
         {
             if (!job.active[side] || !best[side].epoch)
                 continue;
-            const std::vector<Vector> params = job.branches[side].params;
-            float headScale = 0;
-            Unpack(best[side].chunk, job.branches[side], headScale);
-            const auto [lite, full] = Validate(side);
-            best[side].esr = side ? full : lite;
-            job.branches[side].params = params;
+            best[side].esr = lowest[side] = OfBest(side, [&] { return Validate(side); });
         }
+    }
+
+    // The ESR on the training captures of the widths of the model that do not have it: the epoch they come from was not measured.
+    // Which ones got it: [Lite, Full]
+    std::pair<bool, bool> CompleteTrainEsr()
+    {
+        bool found[2] = {};
+        for (size_t side = 0; side < 2; side++)
+            if (job.active[side] && best[side].epoch && !job.trainCheck.empty() && !std::isfinite(best[side].train))
+            {
+                best[side].train = OfBest(side, [&] { return TrainEsr(side); });
+                found[side] = std::isfinite(best[side].train);
+            }
+        return { found[0], found[1] };
+    }
+
+    // measure() with the weights of the best model of a width, which then goes back to those of the training
+    template <typename Measured>
+    double OfBest(size_t side, const Measured& measure)
+    {
+        const std::vector<Vector> params = job.branches[side].params;
+        float headScale = 0;
+        Unpack(best[side].chunk, job.branches[side], headScale);
+        const auto [lite, full] = measure();
+        job.branches[side].params = params;
+        return side ? full : lite;
     }
 
     void WriteModel(const fs::path& path) const
@@ -467,18 +555,37 @@ public:
             { "bolt_version", BOLT_VERSION }, { "uniform_weights", Uniform() } }));
     }
 
-    // Keeps the weights of the widths that improved and rewrites the .pnam
-    bool Keep(const double (&esr)[2], const fs::path& pnamPath)
+    // Keeps the weights of the widths that improved and rewrites the .pnam. train: the ESR on the training captures, NAN if not measured
+    bool Keep(const double (&esr)[2], const double (&train)[2], const fs::path& pnamPath)
     {
         bool changed = false;
         const Vector nominal = NominalControls(job.payload.at("config").value("params", Json::array()));
 
         for (size_t side = 0; side < 2; side++)
         {
-            if (!job.active[side] || !(esr[side] < best[side].esr))
+            if (!job.active[side])
                 continue;
+            if (esr[side] < lowest[side])
+                lowest[side] = esr[side];
             Branch& branch = job.branches[side];
-            best[side] = { esr[side], epoch, Chunk(branch, job.headScale[side]), Measure(side, branch.Forward(nominal)) };
+            if (job.selection == Selection::Validation)
+            {
+                if (!(esr[side] < best[side].esr))
+                    continue;
+                best[side] = { esr[side], epoch, Chunk(branch, job.headScale[side]), Measure(side, branch.Forward(nominal)), train[side] };
+                changed = true;
+                continue;
+            }
+            if (!std::isfinite(esr[side]) || !std::isfinite(train[side])
+                || !AddCandidate(candidates[side], { esr[side], epoch, Chunk(branch, job.headScale[side]), {}, train[side] }, job.selection, job.selectionAlpha))
+                continue;
+            for (Best& c : candidates[side])
+                if (c.epoch == epoch)
+                    c.level = Measure(side, branch.Forward(nominal));
+            const Best& chosen = Select(candidates[side], job.selection, job.selectionAlpha);
+            if (chosen.epoch == best[side].epoch)
+                continue;
+            best[side] = chosen;
             changed = true;
         }
         if (changed && (!job.active[0] || best[0].epoch) && (!job.active[1] || best[1].epoch))
@@ -553,6 +660,8 @@ protected:
     size_t updates = 0, epoch = 0;
     size_t skipped = 0, skippedInARow = 0;    // steps whose gradient was not made of finite numbers (in this run)
     Best best[2];
+    std::vector<Best> candidates[2];               // only when the selection is not Validation: best is one of them
+    double lowest[2] = { INFINITY, INFINITY };     // ESR of the validations, whatever epoch was chosen
     Vector stimulus;
     double conditioner = 0, optimizer = 0;
 

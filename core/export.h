@@ -170,6 +170,7 @@ struct Best
     uint64_t epoch = 0;
     Vector chunk;
     Level level;
+    double train = NAN;    // the ESR on Job::trainCheck, if it was measured
 };
 
 inline std::string BuildNam(const Job& job, const Best (&best)[2], const Json& maker);
@@ -219,7 +220,7 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const Json& 
         { "mrstft_weight", job.mrstftWeight },
         { "validation_esr_full", best[1].esr }, { "validation_esr_lite", best[0].esr },
         { "epoch", best[1].epoch }, { "epoch_full", best[1].epoch }, { "epoch_lite", best[0].epoch },
-        { "checkpoint_method", "validation" },
+        { "checkpoint_method", SelectionNames[(size_t)job.selection] },
         { "deterministic_training", job.deterministic } };
     if (!job.modules.empty())
         metadata["training"]["modules"] = ModulesJson(job);
@@ -231,6 +232,9 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const Json& 
         metadata["training"]["checkpoint_alpha"] = job.advanced.value("checkpoint_alpha", 0.75);
         metadata["training"]["advanced_training"] = job.advanced;
     }
+    for (size_t side = 0; side < 2; side++)
+        if (std::isfinite(best[side].train))
+            metadata["training"][side ? "train_esr_full" : "train_esr_lite"] = best[side].train;
     if (!packed)
     {
         // like ParaNAM Trainer's select_export: only the trained width stays in the file
@@ -322,6 +326,7 @@ struct Writer
     }
 };
 
+constexpr uint64_t CheckpointTrainEsr = 0x524553454e4152;    // after the rest, only if the job measures the ESR on the training captures
 constexpr uint64_t CheckpointV1 = 0x31304d414e50, CheckpointV2 = 0x32304d414e50;    // "PNAM01", "PNAM02"
 
 struct Reader

@@ -192,6 +192,10 @@ std::vector<std::string> Recipe(const pnam::Job& job)
     }
     rows.push_back("MRSTFT: " + (job.mrstftWeight > 0 ? std::format("{:g}, {} spectral convergence", job.mrstftWeight, job.spectralConvergence ? "with" : "without")
         + (job.spectralFloor > -300 ? std::format(", floor {:g} dBFS", job.spectralFloor) : "") : "off"));
+    if (job.selection == pnam::Selection::Tolerance)
+        rows.push_back("best model: lowest ESR on the training captures, within 5% of the best validation");
+    if (job.selection == pnam::Selection::Combined)
+        rows.push_back(std::format("best model: {:g} validation + {:g} training captures", job.selectionAlpha, 1 - job.selectionAlpha));
     return rows;
 }
 
@@ -370,11 +374,13 @@ public:
             const auto middle = std::chrono::steady_clock::now();
             const auto [esrLite, esrFull] = Validate();
             epoch++;
-            const bool improved = Keep({ esrLite, esrFull }, pnamPath);
+            const bool measured = TrainEsrDue(epoch, epochs);
+            const auto [trainLite, trainFull] = measured ? TrainEsr() : std::pair<double, double>(NAN, NAN);
+            const bool improved = Keep({ esrLite, esrFull }, { trainLite, trainFull }, pnamPath);
             SaveCheckpoint(checkpoint);
             if (!job.native)
                 control.Save("resume-0.json", { { "completed_epoch", epoch }, { "restart_epoch", epoch + 1 }, { "global_step", updates },
-                { "adam_step", adam.step }, { "best_esr", best[primary].esr } });
+                { "adam_step", adam.step }, { "best_esr", lowest[primary] } });
             const auto end = std::chrono::steady_clock::now();
 
             const double training = std::chrono::duration<double>(middle - begin).count();
@@ -384,6 +390,8 @@ public:
                 std::printf("Epoch %zu/%zu: %zu steps, %.1f it/s, %.1f s + validation %.1f s | ESR Full=%s Lite=%s%s\n", epoch, epochs,
                     batches.size(), batches.size() / training, training, std::chrono::duration<double>(end - middle).count(),
                     text(1, esrFull).c_str(), text(0, esrLite).c_str(), improved ? " (best)" : "");
+                if (measured)
+                    std::printf("  on the training captures: Full=%s Lite=%s\n", text(1, trainFull).c_str(), text(0, trainLite).c_str());
                 if (skipped)
                     std::printf("  %zu steps skipped so far: their gradient was not valid\n", skipped);
                 PrintProfile(training, batches.size());
@@ -393,7 +401,7 @@ public:
                 conditioner = optimizer = 0, lite ? (void)(lite->times = {}) : void(), full ? (void)(full->times = {}) : void(),
                     both ? (void)(both->times = {}) : void(), cpu ? (void)(cpu->times = {}) : void();
             control.Epoch(epoch, job.active[1] ? pnam::Json(esrFull) : pnam::Json(), job.active[0] ? pnam::Json(esrLite) : pnam::Json(),
-                best[primary].esr);
+                lowest[primary], measured && job.active[1] ? pnam::Json(trainFull) : pnam::Json(), measured && job.active[0] ? pnam::Json(trainLite) : pnam::Json());
             const double seconds = std::chrono::duration<double>(end - begin).count();
             view.epoch = epoch;
             view.step = 0;
@@ -414,6 +422,15 @@ public:
             control.Write({ { "skipped_steps", skipped }, { "batches_completed", batches.size() }, { "batch_fraction", 1 }, { "global_step", updates },
                 { "iterations_per_second", batches.size() / training }, { "eta", (double)(epochs - epoch) * seconds },
                 { "export", best[primary].epoch ? pnam::Json(pnam::Utf8(pnamPath)) : pnam::Json() } });
+        }
+        if (const auto [lateLite, lateFull] = CompleteTrainEsr(); lateLite || lateFull)
+        {
+            WriteModel(pnamPath);
+            SaveCheckpoint(checkpoint);
+            if (lateLite)
+                control.TrainEsr(best[0].epoch, {}, best[0].train);
+            if (lateFull)
+                control.TrainEsr(best[1].epoch, best[1].train, {});
         }
         control.Write({ { "status", "completed" }, { "eta", 0 } });
         screen.Close();

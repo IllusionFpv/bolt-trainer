@@ -549,6 +549,9 @@ REFUSED = [
     ("learning.synthetic_mute_loss_weight", 101, "synthetic_mute_loss_weight"),
     ("preferences.advanced_training.optimizer", "SGD", "only Adam"),
     ("model.optimizer", {"class": "RMSprop"}, "only Adam"),
+    ("preferences.advanced_training.checkpoint_method", "newest", "checkpoint_method"),
+    ("preferences.advanced_training.checkpoint_alpha", 1.5, "checkpoint_alpha"),
+    ("preferences.advanced_training.train_esr_every", 0, "train_esr_every"),
     ("learning.snr_weighted_loss_normalization", True, "snr_weighted_loss_normalization"),
     ("learning.bolt_modules", {"nothing": {}}, "no module"),
     ("learning.bolt_modules", {"rms_level": {"weight": 9}}, "bolt_modules.rms_level.weight"),
@@ -1080,6 +1083,108 @@ def fasttanh(exe, test) -> None:
         test(f"Fasttanh, {kind}: the checkpoint is not for the other activation", refused, detail)
 
 
+def paranam_job(exe, folder: Path, **options) -> tuple:
+    """The made-up job as ParaNAM Trainer writes it, with the end of the training captures in "train_evaluation"."""
+    own = folder / "own"
+    job = make_job(own)
+    job["training"]["epochs"] = 1
+    (own / "job.json").write_text(json.dumps(job), "utf-8")
+    r = run(exe, "train", own)
+    assert r.returncode == 0, r.stdout + r.stderr
+    model = json.loads((own / "model.pnam").read_text("utf-8"))    # only for the shape: any initial weights will do
+    shapes = []
+    for sub in model["config"]["submodels"]:
+        net = sub["config"]["hypernet"]
+        out = sum(t["numel"] if t["mode"] == "full" else t["rank"] * (t["out_features"] + t["rest_features"])
+                  for t in (net["delta_map"]["targets"] if isinstance(net["delta_map"], dict) else net["delta_map"]))
+        widths = [4, *net["hidden_sizes"], out]
+        shapes.append([shape for a, b in zip(widths, widths[1:]) for shape in ([b, a], [b])])
+
+    def rows(split, **part):
+        return [dict({"x_path": str(own / "data" / "input.wav"), "y_path": str(own / "data" / row["file"]), "params": row["controls"], "delay": 0}, **part)
+                for row in job["data"][split]]
+    spec = {"learning": {"waveform_loss": "mse", "seed": 3, "synthetic_mute_train_indices": [2], "trainer": {"gradient_clip_val": 1.0}},
+            "model": {"loss": {"mrstft_weight": 0.0005, "training_recipe": "a2"}, "optimizer": {"class": "Adam", "weight_decay": 4e-5}, "net": {"config": {}}},
+            "preferences": {"batch_size": 4, "epochs": 12, "advanced_training": {"ny": 2048, "learning_rate": 0.02, **options}},
+            "data": {"train": rows("train", stop_seconds=-0.4), "validation": rows("validation", start_seconds=-0.5),
+                     "train_evaluation": rows("train", start_seconds=-0.4, stop_seconds=None)}}
+    template = {"model": model, "layout": [], "shapes": shapes}
+    (folder / "fast-cpu-template.json").write_text(json.dumps(template), "utf-8")
+    return spec, folder / "spec.json"
+
+
+def choosing(exe, test) -> None:
+    """checkpoint_method, checkpoint_alpha and train_esr_every of ParaNAM Trainer: the epoch chosen is the one its rules give."""
+    def train(folder, spec, epochs=12):
+        (folder / "spec.json").write_text(json.dumps(spec), "utf-8")
+        r = run(exe, "train", folder, "--epochs", epochs)
+        progress = json.loads((folder / "progress.json").read_text("utf-8"))
+        model = folder / "member-0" / "model_parametric.pnam"
+        return r, progress, json.loads(model.read_text("utf-8")) if model.exists() else {}
+
+    def expected(history, side, method, alpha):
+        rows = [(r[side], r["train_" + side], r["epoch"]) for r in history]
+        if method == "tolerance":
+            rows = [r for r in rows if r[0] <= min(r[0] for r in rows) * 1.05 + 1e-12]
+        return min(rows, key=lambda r: (alpha * r[0] + (1 - alpha) * r[1] if method == "combined" else r[1] if method == "tolerance" else r[0], r[0], r[2]))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        def rule(method, alpha):
+            folder = Path(tmp) / f"{method} {alpha}"
+            spec, _ = paranam_job(exe, folder, checkpoint_method=method, checkpoint_alpha=alpha)
+            r, progress, whole = train(folder, spec)
+            told = whole.get("metadata", {}).get("training", {})
+            good = r.returncode == 0 and told["checkpoint_method"] == method
+            for side in ("full", "lite"):
+                val, held_out, epoch = expected(progress["esr_history"], side, method, alpha) if good else (0, 0, 0)
+                good = good and (told["validation_esr_" + side], told["train_esr_" + side], told["epoch_" + side]) == (val, held_out, epoch)
+            test(f"best model, {method} {alpha}: the epoch of ParaNAM's rule", good, (told, progress.get("esr_history"), r.stderr))
+            test(f"best model, {method} {alpha}: progress.json", good and progress["best_esr"] == min(e["full"] for e in progress["esr_history"])
+                 and progress["best_train_esr"] == min(e["train_full"] for e in progress["esr_history"]), progress)
+            checkpoint = (folder / "pnam-resume.bin").read_bytes()
+            for name in ("pnam-resume.bin", "progress.json"):
+                (folder / name).unlink()
+            train(folder, spec, 7)
+            r, _, parts = train(folder, spec)
+            test(f"best model, {method} {alpha}: the same in two runs", "Resumed from epoch 7" in r.stdout and parts["weights"] == whole["weights"]
+                 and (folder / "pnam-resume.bin").read_bytes() == checkpoint, r.stdout[-300:] + r.stderr)
+            spec["preferences"]["advanced_training"]["checkpoint_method"] = "tolerance" if method != "tolerance" else "validation"
+            r, _, _ = train(folder, spec, 13)
+            test(f"best model, {method} {alpha}: not changed on the way", r.returncode == 3 and "checkpoint_method" in r.stderr, r.stderr)
+
+        # the ESR on the training captures is that of a validation on the same samples; not at every epoch, but always that of the model
+        def protocol(chunks):
+            folder = Path(tmp) / f"every {chunks}"
+            spec, _ = paranam_job(exe, folder, train_esr_every=5)
+            data = spec["data"]
+            data["validation"] = [dict(row) for row in data["train_evaluation"][:2]]
+            if chunks:    # the receptive field is filled with what comes before
+                spec["preferences"]["input_mode"] = "chunks"
+                for row in data["validation"]:
+                    row.pop("start_seconds")
+                    row["start_samples"] = -int(0.4 * RATE) - RF
+            r, progress, model = train(folder, spec)
+            history, told = progress.get("esr_history", []), model.get("metadata", {}).get("training", {})
+            measured = {side: {e["epoch"]: (e[side], e["train_" + side]) for e in history if "train_" + side in e} for side in ("full", "lite")}
+            test(f"ESR on the training captures{', chunks' if chunks else ''}: right", r.returncode == 0
+                 and all(rows and all(a == b for a, b in rows.values()) for rows in measured.values()), (history, r.stderr))
+            test(f"ESR on the training captures{', chunks' if chunks else ''}: when asked, and of the model",
+                 r.returncode == 0 and all(set(rows) == {1, 5, 10, 12, told["epoch_" + side]} for side, rows in measured.items())
+                 and told["train_esr_full"] == told["validation_esr_full"] and told["train_esr_lite"] == told["validation_esr_lite"], (measured, told))
+
+        with ThreadPoolExecutor(3) as pool:    # they do not depend on each other
+            for done in [*(pool.submit(rule, *case) for case in (("validation", 0.75), ("tolerance", 0.75), ("combined", 0.75), ("combined", 0))),
+                         *(pool.submit(protocol, chunks) for chunks in (False, True))]:
+                done.result()
+
+        folder = Path(tmp) / "without"
+        spec, _ = paranam_job(exe, folder, checkpoint_method="combined")
+        del spec["data"]["train_evaluation"]
+        (folder / "spec.json").write_text(json.dumps(spec), "utf-8")
+        r = run(exe, "check", folder)
+        test("best model: without the training captures it is refused", r.returncode == 3 and "train_evaluation" in r.stderr + r.stdout, r.stdout + r.stderr)
+
+
 def held(exe, test) -> None:
     """Another program that keeps opening the files: on Windows a file held open cannot be replaced."""
     def one(name):
@@ -1141,6 +1246,7 @@ def training(exe, short=False) -> Tests:
              "weight decay: ", "loss: ")), shown[-1500:])
         held(exe, test)
         fasttanh(exe, test)
+        choosing(exe, test)
         if short:
             return test
         best = p["best_esr"]

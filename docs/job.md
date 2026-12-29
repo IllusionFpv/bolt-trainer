@@ -208,6 +208,8 @@ comparisons, `"initial_weights": "weights.f32"` (optional) takes them from a fil
 - `global_step` is here, and there is no `resume-0.json`.
 - `uniform_weights`: how the card reads the weights. On with NVIDIA's driver, off elsewhere; `BOLT_UNIFORM_WEIGHTS=0` or `1` decides
   for any card. It only changes the speed, so it is not in the job. The model has it too, in `metadata.training`, with `bolt_version`.
+- `train_full` and `train_lite` in the rows of `esr_history`, and outside of it `train_esr_full`, `train_esr_lite` and `best_train_esr`:
+  only in ParaNAM jobs with `data.train_evaluation`, at the epochs where the ESR on the training captures was measured.
 - `normalization` (static models only): how much the capture was scaled for the training. The `.nam` already has its level back.
 
 **Pause and stop** are immediate: the half-done epoch is dropped. To stop at the end of an epoch, wait for `completed_epoch`
