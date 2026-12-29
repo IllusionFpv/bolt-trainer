@@ -135,6 +135,8 @@ BROKEN = [
     ("batch not an integer", lambda j: j["training"].update(batch=4.5), ["batch", "integer"]),
     ("number as text", lambda j: j["training"].update(batch="4"), ["batch"]),
     ("unknown loss", lambda j: j["training"].update(loss={"waveform": "esr", "spectral_weight": 0}), ["esr"]),
+    ("RMS level loss, weight", lambda j: j["training"]["loss"].update(rms_level_weight=2), ["rms_level_weight"]),
+    ("RMS level loss, minimum", lambda j: j["training"]["loss"].update(rms_level_minimum=0), ["rms_level_minimum"]),
     ("mse with dual_file_esr parameters", lambda j: j["training"]["loss"].update(waveform="mse"), ["pre_emphasis"]),
     ("short window with the spectral loss", lambda j: j["training"].update(window=1024), ["window"]),
     ("width", lambda j: j["model"].update(widths=["nano"]), ["widths"]),
@@ -444,6 +446,7 @@ BROKEN_STATIC = [
     ("rate of the hypernetwork", lambda j: j["training"].update(hypernetwork_rate={"start": 0.001}), ["hypernetwork_rate"]),
     ("other loss", lambda j: j["training"]["loss"].update(waveform="dual_file_esr"), ["training.loss", "dual_file_esr"]),
     ("weighed by level", lambda j: j["training"]["loss"].update(level_exponent=1), ["level_exponent"]),
+    ("with the RMS level loss", lambda j: j["training"]["loss"].update(rms_level_weight=0.01), ["rms_level_weight"]),
     ("Linear Volume", lambda j: j.update(linear_volume=CURVE), ["linear_volume"]),
     ("silent validation", lambda j: j["data"]["validation"][0].update(file="zero.wav"), ["silent"]),
     ("short window with the spectral loss", lambda j: j["training"].update(window=1024), ["window"]),
@@ -543,6 +546,7 @@ REFUSED = [
     ("model.loss.mrstft_floor_dbfs", -80.0, "mrstft_floor_dbfs"),
     ("preferences.advanced_training.mrstft_spectral_convergence", False, "mrstft_spectral_convergence"),
     ("model.loss.mrstft_spectral_convergence", False, "mrstft_spectral_convergence"),
+    ("learning.synthetic_mute_loss_weight", 2.0, "synthetic_mute_loss_weight"),
     ("preferences.advanced_training.optimizer", "AdamW", "only Adam"),
     ("learning.snr_weighted_loss_normalization", True, "snr_weighted_loss_normalization"),
 ]
@@ -796,14 +800,14 @@ def making(exe) -> Tests:
         flat = lambda values, name="": {k: v for key, value in values.items() for k, v in
                                        (flat(value, f"{name}{key}.") if isinstance(value, dict) else {name + key: value}).items()}
         recipe, static = flat(usual["training"]), flat(new(one, "--force")[1]["training"])
-        test("help recipe: every value of a job", r.returncode == 0 and set(recipe) - {"epochs", "half_precision"} == {n for n, _, _ in rows} - {"loss.level_exponent", "loss.spectral_convergence"},
+        test("help recipe: every value of a job", r.returncode == 0 and set(recipe) - {"epochs", "half_precision"} == {n for n, _, _ in rows} - {"loss.level_exponent", "loss.spectral_convergence", "loss.rms_level_weight", "loss.rms_level_minimum"},
              set(recipe) ^ {n for n, _, _ in rows})
         for name, values, default in rows:
             if name.endswith(".every"):
                 continue
             said = dict(re.findall(r"(static|parametric): ([^;]+)", default)) or {"static": default, "parametric": default}
             read = lambda text: json.loads(text) if re.match(r"[-\d]|null|true", text) else text
-            test(f"help recipe: default of {name}", read(said["parametric"]) == recipe.get(name, name == "loss.spectral_convergence" or 0) and (name not in static or r.stdout.index("\n" + name) > r.stdout.index("Only for parametric") or read(said["static"]) == static[name]),
+            test(f"help recipe: default of {name}", read(said["parametric"]) == recipe.get(name, {"loss.spectral_convergence": True, "loss.rms_level_minimum": -58}.get(name, 0)) and (name not in static or r.stdout.index("\n" + name) > r.stdout.index("Only for parametric") or read(said["static"]) == static[name]),
                  (default, recipe.get(name), static.get(name)))
             limits = re.match(r"([\d.]+) to ([\d.]+)", values)
             if limits:

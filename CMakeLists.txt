@@ -12,6 +12,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(CPUGRAD_BUILD_TESTS OFF CACHE BOOL "")
 set(CPUGRAD_GPU ON CACHE STRING "")
+# the kernels of the modules (modules/README.md)
+set(CPUGRAD_EXTERNAL_SHADERS ${CMAKE_CURRENT_SOURCE_DIR}/modules/rms_level/rms_level.comp CACHE STRING "" FORCE)
 add_subdirectory(deps/cpugrad cpugrad EXCLUDE_FROM_ALL)
 
 # Linux: a program to give to others, for any processor with AVX2 (like on Windows) and with the C++ library inside
@@ -36,6 +38,9 @@ target_link_libraries(a2_step PRIVATE pnam_core)
 
 add_executable(dual_step tests/dual_step.cpp)
 target_link_libraries(dual_step PRIVATE pnam_core)
+
+add_executable(rms_level_test modules/rms_level/test.cpp)
+target_link_libraries(rms_level_test PRIVATE pnam_core)
 
 add_executable(bolt cli/bolt.cpp)
 target_link_libraries(bolt PRIVATE pnam_core)

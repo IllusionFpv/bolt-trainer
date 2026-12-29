@@ -143,7 +143,8 @@ screen, `sound_best.wav`, `sound_finished.wav` and `sound_riff.wav`, are there t
   `core/job.h`: captures, WAVs and ParaNAM Trainer's job. `core/export.h`: `.pnam`, `.nam`, loudness and gain, checkpoint.
   `core/control.h`: progress and commands (`progress.json`, `command.json`). `core/lock.h`: one training at a time per job.
 - `deps/cpugrad`: a fork of cpugrad, branch `pnam`. Differences from the original: spectral convergence in the MRSTFT (three
-  more kernels), waveform loss, 16-bit activations. How to bring in Mike's updates: [docs/cpugrad.md](docs/cpugrad.md).
+  more kernels), waveform loss, 16-bit activations, and the work of DLC86 (`THIRD_PARTY.md`), of which Bolt uses only the
+  kernels of the program in the build. How to bring in Mike's updates: [docs/cpugrad.md](docs/cpugrad.md).
 
 **16-bit** (`half_precision`, off by default): fp16 activations and bf16 layer gradients, computed in fp32; input, output,
 loss, spectra, weights and Adam stay in fp32. About +48% on an RX 7600 and +42% on an RTX 3070 Laptop (Full + Lite). It needs

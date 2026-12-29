@@ -72,6 +72,7 @@ struct Job
     double preEmphasis = 0.85, rawWeight = 1, floorDb = 30, lossScale = 1;    // dual_file_esr only
     double levelExponent = 0;    // weight of each capture for its level (0 = none)
     bool muteReference = false;  // synthetic silent captures count as if they were at -18 dBFS
+    double rmsLevelWeight = 0, rmsLevelMinimum = -58;    // modules/rms_level: 0 = without; dBFS
     uint32_t seed = 938;
     bool half = false;    // 16-bit activations and layer gradients
 };

@@ -1,0 +1,17 @@
+# Modules
+
+Functions that Bolt can do without. Each one is in a folder of its own and is off unless the job asks for it.
+
+| Module | What it does | In the job |
+|---|---|---|
+| [rms_level](rms_level/rms_level.h) | loss: the level of each window must be that of the target | `loss.rms_level_weight`, `loss.rms_level_minimum` |
+
+## The rules
+
+1. **A module that is off changes nothing:** same ESR and checkpoint to the last bit, same speed. So no options inside the kernels
+   of the ordinary step: a module has kernels of its own.
+2. **It depends on gpugrad and on the interface here, not on the rest of Bolt.** Today there is one interface, for the terms of the
+   loss: [loss_module.h](loss_module.h).
+3. **It comes with a test** that needs nothing else: `test.cpp` compares the gradient of the GPU with the derivative of the loss.
+
+How to write one: [AGENTS.md](AGENTS.md). Which options of ParaNAM Trainer are missing: [OPTIONS.md](OPTIONS.md).

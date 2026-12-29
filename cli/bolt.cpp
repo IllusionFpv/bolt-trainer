@@ -173,6 +173,8 @@ std::vector<std::string> Recipe(const pnam::Job& job)
     else if (job.levelExponent != 0)
         loss += std::format(" (level exponent {:g})", job.levelExponent);
     rows.push_back(loss);
+    if (job.rmsLevelWeight > 0)
+        rows.push_back(std::format("RMS level loss: {:g}, targets above {:g} dBFS", job.rmsLevelWeight, job.rmsLevelMinimum));
     rows.push_back("MRSTFT: " + (job.mrstftWeight > 0 ? std::format("{:g}, {} spectral convergence", job.mrstftWeight, job.spectralConvergence ? "with" : "without") : "off"));
     return rows;
 }
@@ -676,12 +678,15 @@ hypernetwork_rate.factor    0 to 1                       0.994
 hypernetwork_rate.every     steps, above 0               from the data (2)
 loss.waveform               mse, dual_file_esr           dual_file_esr
 loss.level_exponent         0 to 10, 0 = off             0
+loss.rms_level_weight       0 to 1, 0 = off (4)          0
+loss.rms_level_minimum      -120 to -1 dBFS              -58
 loss.pre_emphasis           0 to 1 (3)                   0
 loss.raw_weight             0 or more (3)                1
 loss.floor_db               0 to 300 (3)                 80
 loss.scale                  above 0 (3)                  1
 
 (1) more than 1024 with the MRSTFT    (2) follows batch and window    (3) only with dual_file_esr
+(4) ParaNAM Trainer uses 0.01
 Every "every" steps the learning rate is multiplied by "factor". Epochs and precision have their own options: --epochs N, --16bit.
 
 Example: bolt train input.wav my-amp.wav --16bit --epochs 200 --set seed=1 --set loss.spectral_weight=0.001

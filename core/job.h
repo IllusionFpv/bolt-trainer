@@ -349,6 +349,9 @@ inline void RefuseUnsupported(const Json& spec, const Json& payload)
         || OtherActivation(payload.value("config", Json::object())), "a2_activation (only LeakyReLU)");
     refuse(number(options, "trainable_ir_taps", 0) != 0 || number(net, "trainable_ir_taps", 0) != 0, "trainable_ir_taps");
     refuse(options.value("branch_loss_reduction", "sum") != "sum" || loss.value("training_recipe", "a2") == "legacy", "branch_loss_reduction (only sum)");
+    // From 0.11 the silent captures are weighed like the others (with the median energy, in the ESR losses). With mse and 1 it is as before
+    refuse(learning.contains("synthetic_mute_loss_weight")
+        && (learning.value("waveform_loss", "mse") != "mse" || number(learning, "synthetic_mute_loss_weight", 0) != 1), "synthetic_mute_loss_weight");
     refuse(on(options, "deterministic_training") || on(trainer, "deterministic"), "deterministic_training");
     if (number(loss, "mrstft_weight", 0) != 0)    // without the MRSTFT these two mean nothing
     {
@@ -382,7 +385,13 @@ inline Job LoadParanamJob(const fs::path& jobDir, const fs::path& dataDir, Sampl
     if (samples != Samples::None)    // bolt watch only looks: it may be a training of ParaNAM Trainer itself
         RefuseUnsupported(spec, payload);
     job.waveform = learning.value("waveform_loss", "mse");
-    Require(job.waveform == "mse" || job.waveform == "dual_file_esr", "waveform_loss " + job.waveform + " (only mse and dual_file_esr)");
+    if (job.waveform == "dual_file_esr_level" && !job.isStatic)    // the ESR, plus modules/rms_level
+    {
+        job.waveform = "dual_file_esr";
+        job.rmsLevelWeight = learning.value("rms_level_weight", 0.01);
+        job.rmsLevelMinimum = learning.value("rms_level_min_rms_dbfs", -58.0);
+    }
+    Require(job.waveform == "mse" || job.waveform == "dual_file_esr", "waveform_loss " + job.waveform + " (only mse, dual_file_esr and dual_file_esr_level)");
     job.preEmphasis = learning.value("dual_pre_emphasis", 0.85);
     job.floorDb = learning.value("dual_floor_db", 30.0);
     job.rawWeight = learning.value("dual_raw_weight", 1.0);

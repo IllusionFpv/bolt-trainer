@@ -22,6 +22,7 @@
 #include "export.h"
 #include "gpu_a2.h"
 #include "job.h"
+#include "modules.h"
 #include "optimizer.h"
 
 namespace pnam
@@ -66,7 +67,7 @@ public:
     // gpus: "2" = batch split across two GPUs; "test" = the same GPU opened twice (a check). Without a stimulus (bolt bench) it
     // cannot write a model, and prints nothing
     Trainer(Job& job, const fs::path& stimulusPath, const std::string& gpus) :
-        job(job), stimulus(stimulusPath.empty() ? Vector() : ReadWav(stimulusPath, job.sampleRate))
+        job(job), stimulus(stimulusPath.empty() ? Vector() : ReadWav(stimulusPath, job.sampleRate)), losses(LossModules(job))
     {
         const bool quiet = stimulusPath.empty();
         std::map<std::pair<std::string, size_t>, std::vector<uint32_t>> seen;
@@ -94,6 +95,7 @@ public:
             both = std::make_unique<GpuPair<3, 8>>(device, job.batch, job.frames, job.headScale[0], job.headScale[1], job.half);
             both->GetFirst().SetSpectralConvergence(job.spectralConvergence);
             both->GetSecond().SetSpectralConvergence(job.spectralConvergence);
+            AddLosses(*both);
             both->SetData(data.values.data(), data.values.size());
             return;
         }
@@ -101,12 +103,14 @@ public:
         {
             lite = std::make_unique<GpuA2<3>>(device, job.batch, job.frames, job.headScale[0], job.half);
             lite->SetSpectralConvergence(job.spectralConvergence);
+            AddLosses(*lite);
             lite->SetData(data.values.data(), data.values.size());
         }
         if (job.active[1])
         {
             full = std::make_unique<GpuA2<8>>(device, job.batch, job.frames, job.headScale[1], job.half);
             full->SetSpectralConvergence(job.spectralConvergence);
+            AddLosses(*full);
             full->SetData(data.values.data(), data.values.size());
         }
         if (second)
@@ -116,6 +120,7 @@ public:
                     using A2 = typename std::decay_t<decltype(pair)>::element_type;
                     pair = std::make_unique<A2>(on, job.batch / 2, job.frames, headScale, job.half);
                     pair->SetSpectralConvergence(job.spectralConvergence);
+                    AddLosses(*pair);
                     pair->SetData(data.values.data(), data.values.size());
                     pair->SetSplit(job.batch);
                 };
@@ -143,6 +148,15 @@ public:
         // target = input + shift (32-bit arithmetic, as in the shaders)
         const uint32_t shift = data.targets[c] - data.inputs[c] + (uint32_t)ReceptiveField;
 
+        if (!losses.empty())
+        {
+            targets.resize(job.batch);
+            for (size_t w = 0; w < job.batch; w++)
+                targets[w] = capture.target.data() + windows[w].position + ReceptiveField;
+            for (size_t m = 0; m < losses.size(); m++)
+                losses[m]->Prepare({ targets, job.frames, capture.synthetic }, lossTables[m]);
+        }
+
         std::vector<Vector*> params;
         std::vector<std::vector<Vector>> perBranch(2);
         std::vector<const Vector*> grads;
@@ -164,8 +178,11 @@ public:
         conditioner += Micro(t0);
 
         if (both)
+        {
+            both->SetLossTables(lossTables);
             both->Step(*weights[0], *weights[1], starts.data(), { capture.mseScale, spectral, capture.emphScale, job.preEmphasis, shift },
                 gradient[0], gradient[1], c);
+        }
         else
         {
             auto step = [&](size_t side, auto& network, auto& parts)
@@ -175,7 +192,10 @@ public:
                     if (second)
                         Split(parts, network->times, *weights[side], starts, shift, capture, spectral, gradient[side], c);
                     else
+                    {
+                        network->SetLossTables(lossTables);
                         network->Step(*weights[side], starts.data(), shift, capture.mseScale, spectral, gradient[side], c, capture.emphScale, job.preEmphasis);
+                    }
                 };
             step(0, lite, liteParts);
             step(1, full, fullParts);
@@ -435,6 +455,21 @@ protected:
     Data data;
     gpugrad::GpuDevice device;
     std::unique_ptr<gpugrad::GpuDevice> second;
+    std::vector<std::unique_ptr<modules::LossModule>> losses;    // used by the networks: declared before them
+    std::vector<std::vector<float>> lossTables;                  // their numbers for this step
+    std::vector<const float*> targets;                           // the windows of this step
+
+    template <typename Network>
+    void AddLosses(Network& network)
+    {
+        lossTables.clear();
+        for (const auto& module : losses)
+        {
+            network.AddLoss(*module);
+            lossTables.emplace_back(job.batch * module->WordsPerWindow());
+        }
+    }
+
     GpuA2<3>& Lite() { return both ? both->GetFirst() : *lite; }
     GpuA2<8>& Full() { return both ? both->GetSecond() : *full; }
 
@@ -458,8 +493,11 @@ protected:
     {
         const auto begin = std::chrono::steady_clock::now();
         for (size_t p = 0; p < 2; p++)
+        {
+            pair[p]->SetLossTables(lossTables, p * (job.batch / 2));
             pair[p]->StepStart(weights, starts.data() + p * (job.batch / 2), shift, capture.mseScale, spectral, slot,
                 capture.emphScale, job.preEmphasis);
+        }
         float norms[2][6], whole[6];
         for (size_t p = 0; p < 2; p++)
             pair[p]->StepNorms(norms[p]);

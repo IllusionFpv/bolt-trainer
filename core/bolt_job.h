@@ -681,8 +681,8 @@ private:
             return;
         const bool dual = waveform == "dual_file_esr";
         if (!(dual ? check.Keys(loss, where, { "waveform", "spectral_weight", "pre_emphasis", "raw_weight", "floor_db", "scale" },
-                         { "spectral_convergence", "level_exponent", "mute_reference_level" })
-                   : check.Keys(loss, where, { "waveform", "spectral_weight" }, { "spectral_convergence", "level_exponent", "mute_reference_level" })))
+                         { "spectral_convergence", "level_exponent", "mute_reference_level", "rms_level_weight", "rms_level_minimum" })
+                   : check.Keys(loss, where, { "waveform", "spectral_weight" }, { "spectral_convergence", "level_exponent", "mute_reference_level", "rms_level_weight", "rms_level_minimum" })))
             return;
         job.waveform = waveform;
         ReadSpectral(loss, where);
@@ -692,6 +692,8 @@ private:
         job.lossScale = check.Number(loss, "scale", where, 1, 1e-12, 1e12);
         job.levelExponent = check.Number(loss, "level_exponent", where, 0, 0, 10);
         job.muteReference = check.Flag(loss, "mute_reference_level", where, false);
+        job.rmsLevelWeight = check.Number(loss, "rms_level_weight", where, 0, 0, 1);
+        job.rmsLevelMinimum = check.Number(loss, "rms_level_minimum", where, job.rmsLevelMinimum, -120, -1);
         job.advanced = t;
     }
 

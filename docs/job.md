@@ -127,6 +127,8 @@ A real example (a TS808), shortened:
 | `clip` | maximum norm of the gradient over all networks together; `null` = no clipping |
 | `loss.waveform` | `mse` or `dual_file_esr` (with `pre_emphasis`, `raw_weight`, `floor_db`, `scale`) |
 | `loss.level_exponent` | weighs each capture by its level; absent = no. `mute_reference_level`: silent captures count as if at -18 dBFS |
+| `loss.rms_level_weight` | optional: weight of the RMS level loss, ParaNAM Trainer's `dual_file_esr_level` ([module](../modules/README.md)): the level of each window must be that of the target. 0 = off; ParaNAM Trainer uses 0.01. Mutes are left out |
+| `loss.rms_level_minimum` | optional: windows whose target is below this level (dBFS, -58) do not count for it |
 | `loss.spectral_weight` | weight of the MRSTFT; 0 = off |
 | `loss.spectral_convergence` | optional: `false` = the MRSTFT without its spectral convergence, only the log magnitude (nam-cpu-trainer's usual loss). Same speed; the ESR is usually worse |
 | `half_precision` | 16-bit activations and layer gradients |

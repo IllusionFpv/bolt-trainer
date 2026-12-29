@@ -1,0 +1,54 @@
+#version 460
+
+// SPDX-FileCopyrightText: 2026 DLC86 contributors
+// SPDX-License-Identifier: MIT
+
+// The gradient of the RMS level loss (rms_level.h), added to that of the other terms. One workgroup per window. From level_loss.comp of
+// https://github.com/DLC86/cpugrad-PNAM; here the factor of each window is in the table too, not in the constants, so that the
+// recorded commands stay good when it changes.
+
+#define LOCAL_SIZE 256
+#include "common.glsl"
+
+layout(push_constant) uniform Push
+{
+	uint outOffset;
+	uint outStride;
+	uint dOutOffset;
+	uint dOutStride;
+	uint table;	// for each window: the level of the target in dB, the factor
+	uint frames;
+} p;
+
+shared float partial[LOCAL_SIZE];
+
+void main()
+{
+	const uint window = gl_WorkGroupID.y;
+	const uint lane = gl_LocalInvocationIndex;
+	const uint start = p.outOffset + window * p.outStride;
+	const uint grad = p.dOutOffset + window * p.dOutStride;
+
+	float sum = 0.0;
+
+	for (uint t = lane; t < p.frames; t += LOCAL_SIZE)
+		sum += arena[start + t] * arena[start + t];
+
+	partial[lane] = sum;
+	barrier();
+
+	for (uint stride = LOCAL_SIZE / 2; stride > 0; stride >>= 1)
+	{
+		if (lane < stride)
+			partial[lane] += partial[lane + stride];
+
+		barrier();
+	}
+
+	const float power = partial[0] / float(p.frames) + 1e-14;
+	const float errorDb = 10.0 * log(power) / log(10.0) - arena[p.table + 2 * window];
+	const float scale = arena[p.table + 2 * window + 1] * clamp(errorDb / 3.0, -1.0, 1.0) / power;
+
+	for (uint t = lane; t < p.frames; t += LOCAL_SIZE)
+		arena[grad + t] += scale * arena[start + t];
+}

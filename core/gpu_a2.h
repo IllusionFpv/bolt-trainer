@@ -18,6 +18,7 @@
 #include "GpuGraph.h"
 #include "GpuMrStft.h"
 
+#include "../modules/loss_module.h"
 #include "a2.h"
 
 namespace pnam
@@ -58,6 +59,8 @@ class GpuA2
     using Model = A2<Channels, gpugrad::GpuBackend>;
 
 public:
+    using Table = std::vector<float>;
+
     // batch windows of frames output samples (the input of each one has ReceptiveField extra samples). shared: the memory of a
     // GpuPair, together with the other network
     GpuA2(gpugrad::GpuDevice& device, size_t batch, size_t frames, float headScale, bool half = false,
@@ -87,6 +90,9 @@ public:
         offsets.resize(batch);
         offsetsTable = arena.Allocate(batch);
         mrStft = std::make_unique<gpugrad::GpuMrStftLoss>(context, frames);
+        // The kernels of cpugrad as they were: one offset for each window, 32-bit audio. The plain names now want input/target pairs
+        mrStft->SetReferenceOffsets(true);
+        mrStft->SetHalfAudio(false);
         mrStft->EnableConvergence();
 
         BuildWeightMap();
@@ -168,7 +174,7 @@ public:
 
         if (keys[slot] == key && context.CanResubmit())
         {
-            context.SetHostWords(offsetsTable, offsets.data(), offsets.size());
+            SetHostTables();
             const Clock::time_point ready = Clock::now();
             times.write += micro(start, ready);
             times.gpu += context.Resubmit();
@@ -199,6 +205,20 @@ public:
     // The MRSTFT with spectral convergence (as usual) or with the log magnitude alone. Before the first step
     void SetSpectralConvergence(bool on) { convergence = on; keys.clear(); }
 
+    // Another term of the loss, after the waveform. Before the first step; the module must live as long as this
+    void AddLoss(const modules::LossModule& module)
+    {
+        losses.push_back({ &module, context.GetBufferArena().Allocate(batch * module.WordsPerWindow()), Table(batch * module.WordsPerWindow()) });
+        keys.clear();
+    }
+
+    // The numbers of the modules for the next step, in the order of AddLoss(). first: which window of the batch is the first here
+    void SetLossTables(const std::vector<Table>& tables, size_t first = 0)
+    {
+        for (size_t m = 0; m < losses.size(); m++)
+            std::copy_n(tables[m].begin() + first * losses[m].module->WordsPerWindow(), losses[m].table.size(), losses[m].table.begin());
+    }
+
     // The batch split across devices: this one does a part of `whole` windows in total
     void SetSplit(size_t whole) { total = whole; keys.clear(); }
 
@@ -218,13 +238,14 @@ public:
 
         if (!fresh)
         {
-            context.SetHostWords(offsetsTable, offsets.data(), offsets.size());
+            SetHostTables();
             context.ResubmitStart();
             return;
         }
         context.Begin();
         RecordForward();
         RecordWaveform(targetShift, mseScale, emphScale, pre);
+        RecordLosses();
         SetTerm(mrstftWeight);
         mrStft->RecordNorms(offsetsTable, output, targetShift, 1.0 / (double)total);
         context.SubmitStart();
@@ -304,6 +325,7 @@ private:
     {
         RecordForward();
         RecordWaveform(key.shift, key.scale, key.emph, key.pre);
+        RecordLosses();
         RecordSpectral(key.weight, key.shift);
         model.Backward(input, dOutput, dInput);
     }
@@ -319,7 +341,7 @@ private:
         } mse = { offsetsTable, output.GetOffset(), output.GetWindowStride(), dOutput.GetOffset(), dOutput.GetWindowStride(), (uint32_t)frames,
             targetShift, (uint32_t)batch, (float)(2.0 * mseScale / ((double)frames * whole)) };
         if (emphScale == 0)
-            context.Dispatch("mse_loss", {}, mse, gpugrad::NumGroups(frames), (uint32_t)batch);
+            context.Dispatch("mse_loss_reference", {}, mse, gpugrad::NumGroups(frames), (uint32_t)batch);
         else    // ESR: plus the pre-emphasized error, averaged over the frames - 1 samples of each window
         {
             struct
@@ -327,8 +349,28 @@ private:
                 decltype(mse) base;
                 float emphScale, pre;
             } esr = { mse, (float)(2.0 * emphScale / ((double)(frames - 1) * whole)), (float)pre };
-            context.Dispatch("waveform_loss", {}, esr, gpugrad::NumGroups(frames), (uint32_t)batch);
+            context.Dispatch("waveform_loss_reference", {}, esr, gpugrad::NumGroups(frames), (uint32_t)batch);
         }
+    }
+
+    struct Loss { const modules::LossModule* module; uint32_t at; Table table; };
+    std::vector<Loss> losses;
+
+    void RecordLosses()
+    {
+        for (const Loss& loss : losses)
+        {
+            context.RecordUpload(loss.at, loss.table.data(), loss.table.size());
+            loss.module->Record(context, loss.at, output, dOutput, frames, batch);
+        }
+    }
+
+    // What a recording made before reads at the next submission: the windows and the numbers of the modules
+    void SetHostTables()
+    {
+        context.SetHostWords(offsetsTable, offsets.data(), offsets.size());
+        for (const Loss& loss : losses)
+            context.SetHostWords(loss.at, loss.table.data(), loss.table.size());
     }
 
     size_t total = 0;    // 0: the batch is all here
@@ -370,7 +412,7 @@ private:
         context.RecordUpload(offsetsTable, offsets.data(), offsets.size());
 
         struct { uint32_t offsets, dstOffset, dstStride, numCols; } gather = { offsetsTable, input.GetOffset(), input.GetWindowStride(), (uint32_t)(frames + ReceptiveField) };
-        context.Dispatch("gather_windows", {}, gather, gpugrad::NumGroups(frames + ReceptiveField), (uint32_t)batch);
+        context.Dispatch("gather_windows_reference", {}, gather, gpugrad::NumGroups(frames + ReceptiveField), (uint32_t)batch);
 
         output.SetZero();
         model.Forward(input, output);
@@ -494,8 +536,8 @@ public:
 
         if (keys[slot] == key && context->CanResubmit())
         {
-            context->SetHostWords(first->offsetsTable, first->offsets.data(), first->offsets.size());
-            context->SetHostWords(second->offsetsTable, second->offsets.data(), second->offsets.size());
+            first->SetHostTables();
+            second->SetHostTables();
             const Clock::time_point ready = Clock::now();
             times.write += micro(start, ready);
             times.gpu += context->Resubmit();
@@ -520,6 +562,19 @@ public:
         first->ReadGradient(firstGradient);
         second->ReadGradient(secondGradient);
         times.read += micro(done, Clock::now());
+    }
+
+    void AddLoss(const modules::LossModule& module)
+    {
+        first->AddLoss(module);
+        second->AddLoss(module);
+        keys.clear();
+    }
+
+    void SetLossTables(const std::vector<std::vector<float>>& tables)
+    {
+        first->SetLossTables(tables);
+        second->SetLossTables(tables);
     }
 
     // One network alone, for the validation. Not its Step(): the recordings of the pair rely on tables that it would change

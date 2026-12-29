@@ -77,6 +77,9 @@ CASES = {
     "Lite and Full, the recipe of bolt new, 16-bit": {
         "half_precision": True, "weight_decay": 4e-05, "clip": 1.0,
         "loss": {"waveform": "dual_file_esr", "pre_emphasis": 0.0, "raw_weight": 1.0, "floor_db": 80, "scale": 1.0, "spectral_weight": 0.0005}},
+    "Lite and Full, with the RMS level loss": {
+        "loss": {"waveform": "dual_file_esr", "pre_emphasis": 0.0, "raw_weight": 1.0, "floor_db": 80, "scale": 1.0, "spectral_weight": 0.0005,
+                 "rms_level_weight": 0.1}},
 }
 
 

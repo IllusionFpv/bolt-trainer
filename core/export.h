@@ -197,7 +197,8 @@ inline std::string BuildPnam(const Job& job, const Best (&best)[2], const Json& 
             level(payload["config"]["submodels"][side]["metadata"], best[side].level);
     level(metadata, best[main].level);
 
-    metadata["training"] = { { "optimizer", "Adam" }, { "waveform_loss", job.waveform },
+    metadata["training"] = { { "optimizer", "Adam" },
+        { "waveform_loss", job.waveform + (job.waveform == "dual_file_esr" && job.rmsLevelWeight > 0 ? "_level" : "") },    // ParaNAM Trainer's name
         { "mrstft_weight", job.mrstftWeight },
         { "validation_esr_full", best[1].esr }, { "validation_esr_lite", best[0].esr },
         { "epoch", best[1].epoch }, { "epoch_full", best[1].epoch }, { "epoch_lite", best[0].epoch },
