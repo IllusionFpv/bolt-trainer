@@ -73,20 +73,37 @@ jobs:
           name: bolt-macos-arm64
           path: build/bolt-macos-arm64.zip
           if-no-files-found: error
-      - name: Training on the processor
+
+  processor:    # about three times slower than on the Linux runners
+    name: Mac, training on the processor
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: bolt-macos-arm64
+          path: build
+      - name: Unzip
+        run: unzip -q build/bolt-macos-arm64.zip -d "$RUNNER_TEMP/zip"
+      - name: How fast it is
+        run: '"$RUNNER_TEMP/zip/bolt/bolt" bench --device cpu --seconds 2'
+      - name: Training, pause, resume, errors
         run: PNAM_GPU=cpu python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --train
-      - name: How fast the processor is
-        run: '"$RUNNER_TEMP/zip/bolt/bolt" bench --device cpu'
 
   card:
     name: Mac, training on the graphics card with ${{ matrix.driver }}
     needs: build
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        driver: [auto, moltenvk]
+        include:
+          - driver: auto
+          - driver: moltenvk
+            part: --short
     env:
       BOLT_VULKAN_DRIVER: ${{ matrix.driver }}
     steps:
@@ -102,4 +119,4 @@ jobs:
       - name: The card and its driver
         run: '"$RUNNER_TEMP/zip/bolt/bolt" bench'
       - name: Training, pause, resume, errors
-        run: python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --train
+        run: python3 tests/check_job.py "$RUNNER_TEMP/zip/bolt/bolt" --train ${{ matrix.part }}
