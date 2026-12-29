@@ -5,18 +5,22 @@
 #pragma once
 
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <ctime>
 #include <fstream>
 #include <functional>
+#include <system_error>
+#include <thread>
 
 #include "job.h"
 #include "modules.h"
 
 namespace pnam
 {
-// Writes to a file next to it and then renames it: a reader never sees a half-written file
-inline void WriteAtomic(const fs::path& path, const std::string& bytes)
+// Writes to a file next to it and then renames it: a reader never sees a half-written file. Windows does not replace a file that
+// another program (a reader, an antivirus, a backup) holds open: it is tried again for as long as patience says
+inline void WriteAtomic(const fs::path& path, const std::string& bytes, std::chrono::milliseconds patience = std::chrono::seconds(5))
 {
     if (path.has_parent_path())
         fs::create_directories(path.parent_path());
@@ -28,7 +32,19 @@ inline void WriteAtomic(const fs::path& path, const std::string& bytes)
         if (!file)
             throw std::runtime_error("cannot write: " + temp.string());
     }
-    fs::rename(temp, path);
+    const auto end = std::chrono::steady_clock::now() + patience;
+    std::error_code error;
+    for (fs::rename(temp, path, error); error; fs::rename(temp, path, error))
+    {
+#if defined(_WIN32)
+        if (std::chrono::steady_clock::now() < end)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+#endif
+        throw fs::filesystem_error("cannot replace the file (does another program hold it open?)", path, error);
+    }
 }
 
 // Output of the model for any input, preceded by silence: as long as the input

@@ -193,6 +193,8 @@ comparisons, `"initial_weights": "weights.f32"` (optional) takes them from a fil
 `train_batches`, `batches_completed`, `batch_fraction`, `iterations_per_second`, `eta`, `elapsed`, `device`, `device_name`, `best_esr`,
 `esr_history`, `export`. With Bolt's job:
 
+- On Windows a file that another program holds open cannot be replaced. Read it and close it at once. Bolt tries again for up to
+  5 seconds for the final `status`, the checkpoint and the model; if the last two still cannot be written, the training fails.
 - `status`: `running`, `paused`, `stopped`, `completed` or **`failed`**, with `error` (for ParaNAM jobs too).
 - `version`: 1. It changes only if today's readers would misread the file; new keys do not change it. Files written before
   Bolt had it are the same as version 1.
