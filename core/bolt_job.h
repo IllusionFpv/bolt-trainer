@@ -807,7 +807,7 @@ private:
         if (job.fastTanh)    // as for the static one
             network["activation"] = "Fasttanh";
         if (const ModuleChoice* choice = ConditionerChoice(job.modules))
-            network["conditioner"] = choice->name;
+            network["conditioner"] = { choice->name, choice->values };
         job.signature = Fingerprint(network);
     }
 

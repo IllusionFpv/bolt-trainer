@@ -111,7 +111,8 @@ private:
 };
 
 inline const Module Declared = {
-    "hypernetwork as a module", "a test: the same as Bolt's hypernetwork", false, {}, nullptr, false,
+    "hypernetwork as a module", "a test: the same as Bolt's hypernetwork", false,
+    { { "mark", 0, 9, 0, "", "changes nothing: a checkpoint is not good for another value" } }, nullptr, false,
     [](std::span<const double>, const ConditionerSource& source) -> std::unique_ptr<ConditionerModule> { return std::make_unique<SameHypernet>(source); }
 };
 }

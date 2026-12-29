@@ -61,7 +61,7 @@ def conditioner(exe, say, cpu) -> None:
             usual, model, table = run(Path(tmp) / "usual", recipe, widths, EPOCHS)
             module, other, again = run(Path(tmp) / "module", hooked, widths, EPOCHS)
             say(bool(usual and module) and usual["esr_history"] == module["esr_history"] and weights(model) == weights(other)
-                and table == again and other["metadata"]["training"]["modules"] == {"same_hypernet": {}}, f"conditioner, {name}: the same training", again)
+                and table == again and other["metadata"]["training"]["modules"] == {"same_hypernet": {"mark": 0}}, f"conditioner, {name}: the same training", again)
             if name == "Lite and Full":
                 told = other["metadata"]["training"] if module else {}
                 say(bool(module) and told["epoch_lite"] == told["epoch_full"], "conditioner: both widths from the same epoch", told)
@@ -69,12 +69,13 @@ def conditioner(exe, say, cpu) -> None:
                 whole, one, error = run(Path(tmp) / "whole", hooked, widths, EPOCHS, EPOCHS)
                 parts, two, error = run(Path(tmp) / "parts", hooked, widths, 1, EPOCHS)
                 say(bool(whole and parts) and whole["esr_history"] == parts["esr_history"] and one["weights"] == two["weights"], "conditioner: stopped and resumed", error)
-                file = Path(tmp) / "usual" / "job.json"
-                job = json.loads(file.read_text("utf-8"))
-                job["training"]["modules"] = {"same_hypernet": {}}
-                file.write_text(json.dumps(job), "utf-8")
-                r = regression.run(exe, "train", file.parent, "--epochs", EPOCHS + 1, timeout=600)
-                say(r.returncode == 3 and "another network" in r.stderr, "conditioner: not on the checkpoint of the hypernetwork", r.stdout[-300:] + r.stderr)
+                for before, options, what in (("usual", {}, "the hypernetwork"), ("whole", {"mark": 1}, "another option")):
+                    file = Path(tmp) / before / "job.json"
+                    job = json.loads(file.read_text("utf-8"))
+                    job["training"]["modules"] = {"same_hypernet": options}
+                    file.write_text(json.dumps(job), "utf-8")
+                    r = regression.run(exe, "train", file.parent, "--epochs", EPOCHS + 1, timeout=600)
+                    say(r.returncode == 3 and "another network" in r.stderr, f"conditioner: not on the checkpoint of {what}", r.stdout[-300:] + r.stderr)
 
 
 def after_network(exe, say, cpu) -> None:
