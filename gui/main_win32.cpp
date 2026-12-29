@@ -132,7 +132,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
     type.lpfnWndProc = Procedure;
     type.hInstance = instance;
     type.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    type.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+    type.hIcon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    type.hIconSm = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     type.lpszClassName = L"BoltGui";
     RegisterClassExW(&type);
     const HWND window = CreateWindowW(type.lpszClassName, L"Bolt", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, (int)(960 * scale),
