@@ -21,7 +21,7 @@
 //       loudness and gain measured again; --out: writes copies of the models with the new numbers
 // bolt bench [--gpus 1|2 | --device cpu] [--seconds N] [--json]    how fast this card trains: needs no job
 // bolt help recipe    the names and the values of --set
-// bolt help modules   the modules inside this program (modules/README.md)
+// bolt help modules   the modules inside this program (modules/README.md); --json: for another program
 // bolt --version
 // Exit code: 0 finished, paused or stopped; 1 error; 2 wrong command; 3 invalid job.
 //
@@ -231,7 +231,7 @@ public:
             std::printf("Resumed from epoch %zu (best %s %.6f at epoch %llu)\n", epoch, primary ? "Full" : "Lite", best[primary].esr,
                 (unsigned long long)best[primary].epoch);
         }
-        pnam::Control control(jobDir, DeviceName(), Uniform());
+        pnam::Control control(jobDir, DeviceName(), OnCpu(), Uniform());
         control.Resume(epoch);
 
         pnam::Screen screen;
@@ -576,7 +576,7 @@ void Watch(const pnam::fs::path& dir)
         else
         {
             const auto lock = screen.Lock();
-            screen.info[0] = "GPU: " + p.value("device_name", "?") + "   (watching)";
+            screen.info[0] = "device: " + p.value("device_name", "?") + "   (watching)";
             if (p.contains("uniform_weights") && p["uniform_weights"].is_boolean())    // not there: a Bolt up to 0.3.0
                 screen.info[1] = UniformRow(p["uniform_weights"].get<bool>() ? "on" : "off");
             auto number = [&](const char* key) { return p.contains(key) && p[key].is_number() ? p[key].get<double>() : 0.0; };
@@ -673,7 +673,7 @@ int Usage()
                          "       bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]\n"
                          "       bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]\n"
                          "       bolt bench [--gpus 1|2 | --device cpu] [--seconds N] [--json]\n"
-                         "       bolt help recipe | modules\n"
+                         "       bolt help recipe | modules [--json]\n"
                          "       bolt --version\n");
     return 2;
 }
@@ -717,8 +717,23 @@ Example: bolt train input.wav my-amp.wav --16bit --epochs 200 --set seed=1 --set
 }
 
 // bolt help modules: the modules inside this program, as they declare themselves
-int ModulesHelp()
+int ModulesHelp(bool json)
 {
+    if (json)
+    {
+        pnam::Json all = pnam::Json::array();
+        for (const pnam::ListedModule& listed : pnam::AllModules())
+        {
+            pnam::Json options = pnam::Json::array();
+            for (const pnam::modules::Option& option : listed.module->options)
+                options.push_back({ { "name", option.name }, { "min", option.low }, { "max", option.high }, { "default", option.standard },
+                    { "unit", option.unit }, { "about", option.about } });
+            all.push_back({ { "name", listed.name }, { "title", listed.module->title }, { "about", listed.module->about },
+                { "static", listed.module->forStatic }, { "replaces_waveform", listed.module->replacesWaveform }, { "options", options } });
+        }
+        std::printf("%s\n", pnam::Json({ { "version", 1 }, { "modules", all } }).dump().c_str());
+        return 0;
+    }
     std::printf("Modules: what Bolt can do besides the usual training. Each one is off unless the job names it, in \"modules\" of \"training\"\n"
                 "or with --set modules.NAME.OPTION=VALUE; the options left out take their default.\n");
     for (const pnam::ListedModule& listed : pnam::AllModules())
@@ -1258,7 +1273,12 @@ int main(int argc, char** argv)
         return 0;
     }
     if (args[0] == "help" || args[0] == "--help")
-        return args.size() == 2 && args[1] == "recipe" ? RecipeHelp() : args.size() == 2 && args[1] == "modules" ? ModulesHelp() : (Usage(), args.size() == 1 ? 0 : 2);
+    {
+        const bool json = args.size() == 3 && args[2] == "--json";
+        if (args.size() >= 2 && args[1] == "modules" && (args.size() == 2 || json))
+            return ModulesHelp(json);
+        return args.size() == 2 && args[1] == "recipe" ? RecipeHelp() : (Usage(), args.size() == 1 ? 0 : 2);
+    }
 
     if (args[0] == "eval")
         return Eval({ args.begin() + 1, args.end() });

@@ -822,6 +822,10 @@ def making(exe) -> Tests:
         r = run(exe, "help", "modules")
         rows = re.findall(r"^  (modules\.\S+) +([-\d.e]+) to ([-\d.e]+)(?: \S+)? +default (\S+)", r.stdout, re.M)
         test("help modules: there are some", r.returncode == 0 and "modules.rms_level.weight" in [row[0] for row in rows], r.stdout + r.stderr)
+        j = run(exe, "help", "modules", "--json")
+        listed = json.loads(j.stdout) if j.returncode == 0 else {"modules": []}
+        test("help modules --json: the same list", listed.get("version") == 1 and [(f"modules.{m['name']}.{o['name']}", o["min"], o["max"], o["default"])
+             for m in listed["modules"] for o in m["options"]] == [(name, *map(float, numbers)) for name, *numbers in rows], j.stdout + j.stderr)
         instead = re.findall(r"^(\w+): .*\(in place of the waveform loss\)", r.stdout, re.M)    # these need a job with the MSE
         for name, low, high, default in rows:
             mse = ("--set", "loss.waveform=mse") if name.split(".")[1] in instead else ()
@@ -829,7 +833,7 @@ def making(exe) -> Tests:
             bad = [new(plain, "--force", *mse, "--set", f"{name}={v}")[0] for v in (float(low) - 1, float(high) + 1)]
             test(f"help modules: limits of {name}", all(q.returncode == 0 for q in good) and all(q.returncode == 3 and f"{name}: must be" in q.stderr for q in bad),
                  [q.stderr for q in good + bad])
-        test("help", run(exe, "help").returncode == 0 and run(exe, "help", "what").returncode == 2)
+        test("help", run(exe, "help").returncode == 0 and run(exe, "help", "what").returncode == 2 and run(exe, "help", "modules", "--jason").returncode == 2)
         r = run(exe, "train", one, "--set", "seed=1")
         test("set: not on a job that is there", r.returncode == 2 and "job.json" in r.stderr, r.stderr)
         r = run(exe, "train", one, "--skip-start", "1")
@@ -1050,6 +1054,7 @@ def training(exe, short=False) -> Tests:
         test("steps", p.get("global_step") == 2 * p.get("train_batches", 0) > 0, p.get("global_step"))
         test("outputs", sorted(f.name for f in folder.iterdir()) == ["checkpoint.bin", "data", "job.json", "model.pnam", "progress.json"],
              [f.name for f in folder.iterdir()])
+        test("the device", p.get("device") == ("cpu" if os.environ.get("PNAM_GPU") == "cpu" else "vulkan") and p.get("device_name"), p)
         payload = json.loads(model.read_text("utf-8"))
         test("metadata", payload["metadata"]["name"] == "Test" and "loudness" in payload["metadata"]
              and payload["metadata"]["training"]["recipe"]["batch"] == 4)

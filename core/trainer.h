@@ -485,6 +485,7 @@ public:
         return changed;
     }
 
+    bool OnCpu() const { return !gpu; }
     std::string DeviceName() const { return gpu ? gpu->GetName() : CpuName(); }
     bool Uniform() const { return gpu && UniformWeights(*gpu); }
 

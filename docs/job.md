@@ -190,12 +190,13 @@ comparisons, `"initial_weights": "weights.f32"` (optional) takes them from a fil
 | `bolt.lock` | only while a training runs: a second `bolt train` on the same job is refused (exit code 1) and touches nothing. After a crash the job is free again, even if the file is still there |
 
 `progress.json` keeps the names used by ParaNAM Trainer's worker: `status`, `epoch`, `epochs`, `completed_epoch`,
-`train_batches`, `batches_completed`, `batch_fraction`, `iterations_per_second`, `eta`, `elapsed`, `device_name`, `best_esr`,
+`train_batches`, `batches_completed`, `batch_fraction`, `iterations_per_second`, `eta`, `elapsed`, `device`, `device_name`, `best_esr`,
 `esr_history`, `export`. With Bolt's job:
 
 - `status`: `running`, `paused`, `stopped`, `completed` or **`failed`**, with `error` (for ParaNAM jobs too).
 - `version`: 1. It changes only if today's readers would misread the file; new keys do not change it. Files written before
   Bolt had it are the same as version 1.
+- `device`: `vulkan` (the card) or `cpu` (the processor); `device_name` is its name.
 - `on_hold`: `true` during a pause from the keyboard (`p`): the process is still there, `status` stays `running` and the file
   keeps being rewritten.
 - `skipped_steps`: steps thrown away in this run because their gradient was not made of finite numbers (normally 0). After 50
@@ -230,6 +231,7 @@ longer be compared.
 | `bolt hypernetwork MODEL.pnam DATA [--points N] [--json FILE]` | how much of its hypernetwork the Full uses. `DATA` as for `bolt eval`: only the training positions are read, no WAV |
 | `bolt loudness MODEL.pnam [MODEL.pnam ...] [--out DIR]` | loudness and gain measured again, as at the end of a training. `--out`: writes copies with the new numbers; the originals are never touched |
 | `bolt help recipe` | what `--set` accepts: names, values and defaults of the recipe |
+| `bolt help modules [--json]` | the [modules](../modules/README.md) inside this program, with their options. `--json`: for another program |
 | `bolt --version` | version of Bolt and of the job format |
 
 The CSV of `bolt eval` has one row per capture: `split`, `i`, `file`, the controls, `mute`, level of the model and of the capture

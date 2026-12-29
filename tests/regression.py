@@ -83,7 +83,7 @@ CASES = {
 }
 
 
-def train(exe: str, recipe: dict) -> tuple[dict | None, bytes, str]:
+def train(exe: str, recipe: dict, epochs: int = EPOCHS) -> tuple[dict | None, bytes, str]:
     """One training from scratch, in a folder of its own: its progress (None if it failed), the checkpoint, the output."""
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -91,7 +91,7 @@ def train(exe: str, recipe: dict) -> tuple[dict | None, bytes, str]:
         job["training"].update(recipe)
         (folder / "job.json").write_text(json.dumps(job), "utf-8")
         write_order(folder / "order.txt", job)
-        r = run(exe, "train", folder, "--order", folder / "order.txt", timeout=600)
+        r = run(exe, "train", folder, "--epochs", epochs, "--order", folder / "order.txt", timeout=600)
         if r.returncode:
             return None, b"", r.stdout[-1500:] + r.stderr[-1500:]
         return json.loads((folder / "progress.json").read_text("utf-8")), (folder / "checkpoint.bin").read_bytes(), r.stdout

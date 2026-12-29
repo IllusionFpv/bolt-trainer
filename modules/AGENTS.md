@@ -8,7 +8,7 @@ of ParaNAM Trainer are still missing.
 - **Work only inside the folder of your module**, `NAME/`: in Bolt's `modules/`, or in the modules folder of your own project (README.md,
   "Modules of another project"). Bolt finds it by itself. If something else in Bolt has to change, the interface is not enough: stop and
   open an issue on Bolt; the interface is changed there first, on its own.
-- For a module that goes into Bolt: one for each pull request, towards the branch `dev`.
+- For a module that goes into Bolt: one for each pull request, towards the branch `modules`.
 - Code taken from another project keeps its copyright line, its license and a link. Bolt is GPL-3.0-only: MIT code can come in.
 
 ## Rules that are checked

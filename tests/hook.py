@@ -10,9 +10,16 @@ import os
 import sys
 from pathlib import Path
 
-from regression import CASES, train
+import regression
+from regression import CASES
 
 MSE = {"loss": {"waveform": "mse", "spectral_weight": 0.0005}}
+
+EPOCHS = 2    # enough for two trainings to part; the software Vulkan of the CI is slow
+
+
+def train(exe, recipe):
+    return regression.train(exe, recipe, EPOCHS)
 
 
 def main() -> int:

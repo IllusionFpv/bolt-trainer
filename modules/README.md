@@ -9,6 +9,16 @@ Functions that Bolt can do without. Each one is in a folder of its own and is of
 In the job they are in `training.modules`: `{"rms_level": {"weight": 0.01}}`. `bolt help modules` lists those inside the program, with their
 options; from the command line, `--set modules.rms_level.weight=0.01`.
 
+A program that starts Bolt can read the same list with `bolt help modules --json`, and make its page of options from it:
+
+```json
+{"version": 1, "modules": [{"name": "rms_level", "title": "RMS level loss", "about": "...", "static": false, "replaces_waveform": false,
+  "options": [{"name": "weight", "min": 0, "max": 1, "default": 0.01, "unit": "", "about": "of this term in the loss"}]}]}
+```
+
+`static`: also for static models. `replaces_waveform`: in place of the waveform loss, at most one for each job. `version` changes only
+if today's readers would misread the list; new keys do not change it.
+
 ## Modules of another project
 
 A module does not have to be in this repository. Bolt is built with a second folder, laid out like this one:

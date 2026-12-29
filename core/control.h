@@ -28,11 +28,12 @@ public:
     // from then on a request is for this run, and is carried out at the first step
     static void Clear(const fs::path& dir) { fs::remove(dir / "command.json"); }
 
-    Control(const fs::path& dir, const std::string& device, bool uniformWeights) : dir(dir)
+    // device: the name of the card, or of the processor with onCpu
+    Control(const fs::path& dir, const std::string& device, bool onCpu, bool uniformWeights) : dir(dir)
     {
         progress = Read("progress.json");
         progress["version"] = ProgressVersion;
-        progress["device"] = "vulkan";
+        progress["device"] = onCpu ? "cpu" : "vulkan";
         progress["device_name"] = device;
         progress["uniform_weights"] = uniformWeights;    // UniformWeights() in gpu_a2.h
         progress.erase("error");
