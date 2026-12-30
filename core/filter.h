@@ -91,6 +91,7 @@ inline std::array<Vector, 2> AttachFilter(Job& job, Json& payload)
 inline void AddFilterWeights(Job& job, const std::array<Vector, 2>& weights)
 {
     for (size_t side = 0; side < 2; side++)
-        job.branches[side].params[0].insert(job.branches[side].params[0].end(), weights[side].begin(), weights[side].end());
+        if (!weights[side].empty())    // with a module in place of the hypernetwork the branches have no weights
+            job.branches[side].params[0].insert(job.branches[side].params[0].end(), weights[side].begin(), weights[side].end());
 }
 }

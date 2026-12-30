@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 
 import regression
-from check_job import RATE, write_wav
+from check_job import RATE, paranam_job, write_wav
 from regression import CASES
 
 MSE = {"loss": {"waveform": "mse", "spectral_weight": 0.0005}}
@@ -76,6 +76,20 @@ def conditioner(exe, say, cpu) -> None:
                     file.write_text(json.dumps(job), "utf-8")
                     r = regression.run(exe, "train", file.parent, "--epochs", EPOCHS + 1, timeout=600)
                     say(r.returncode == 3 and "another network" in r.stderr, f"conditioner: not on the checkpoint of {what}", r.stdout[-300:] + r.stderr)
+    # the job of ParaNAM Trainer, that has its own reader
+    os.environ["PNAM_GPU"] = "cpu" if cpu else "1"
+    with tempfile.TemporaryDirectory() as tmp:
+        spec, file = paranam_job(exe, Path(tmp))
+        trained = []
+        for modules in ({}, {"same_hypernet": {}}):
+            spec["learning"]["bolt_modules"] = modules
+            file.write_text(json.dumps(spec), "utf-8")
+            r = regression.run(exe, "train", file.parent, "--epochs", 1, timeout=600)
+            written = sorted(file.parent.rglob("model_parametric.pnam"))
+            trained.append(weights(json.loads(written[0].read_text("utf-8"))) if r.returncode == 0 and written else None)
+            for old in [*written, *file.parent.rglob("pnam-resume.bin")]:
+                old.unlink()
+        say(trained[0] is not None and trained[0] == trained[1], "conditioner, job of ParaNAM Trainer: the same training", (r.returncode, r.stdout[-300:] + r.stderr[-300:]))
 
 
 def after_network(exe, say, cpu) -> None:
