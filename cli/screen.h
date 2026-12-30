@@ -261,11 +261,13 @@ public:
     }
 
     // Stops the drawing and leaves the last screen; after this, normal output is fine. listen: if the training has just finished, and
-    // the sounds are on, it waits for them
+    // the sounds are on, it waits for them; and for the pedal to come out of the black hole, if the rocket is flying there
     void Close(bool listen = true)
     {
         if (!painter.joinable())
             return;
+        if (listen && !Landing())
+            listen = false;
         running = false;
         painter.join();
         closing = true;
@@ -283,6 +285,32 @@ public:
     }
 
 private:
+    // The end of the rocket's journey, for those who were there before it: the drawing goes on until the pedal is on, and has played if
+    // the sounds are on. Only with the rocket in sight; false if q was pressed not to wait
+    bool Landing()
+    {
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);    // a terminal that does not draw
+        Key();
+        while (std::chrono::steady_clock::now() < limit)
+        {
+            {
+                const auto lock = Lock();
+                {
+                    const std::lock_guard<std::mutex> hand(handing);
+                    if (!onCourse || view || details || !next.epochs || next.epoch < next.epochs || !departed)
+                        return true;
+                }
+                if (arrival != std::chrono::steady_clock::time_point{}
+                    && std::chrono::steady_clock::now() - arrival >= std::chrono::duration<double>(Lit + (sounds ? 3.6 : 1.5)))
+                    return true;
+            }
+            if (Key() == 'q')
+                return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return true;
+    }
+
     // Plays what there is to hear. A new best only if it is at least 5% better than the last one heard and not within 20 seconds of
     // it: at the start nearly every epoch is a new best
     void Sounds(const State& state)
@@ -303,7 +331,7 @@ private:
             }
         }
         if (state.epochs && state.epoch < state.epochs)
-            wasRunning = true;
+            wasRunning = departed = true;
         else if (wasRunning && (closing || !onCourse || view || Arrived(state) >= Fall - 0.45))    // its bang when the rocket is gone
         {
             wasRunning = false;
@@ -2288,6 +2316,7 @@ private:
     bool closing = false;
     bool sounds = false;              // off, unless PNAM_SOUND=1 or the key s
     bool wasRunning = false;          // the end is heard only by those who were there before it
+    bool departed = false;            // the same for the end of the rocket's journey
     size_t heardEpoch = 0;            // the last best looked at
     double heard = 0;                 // the last best that was good enough for a sound, and when
     std::chrono::steady_clock::time_point heardAt{}, finished{}, riffAt{};
