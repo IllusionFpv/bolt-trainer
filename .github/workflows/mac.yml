@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build:
     name: Mac, with the zip
-    runs-on: macos-15
+    runs-on: macos-26    # it also builds on macos-15, with Xcode 16
     timeout-minutes: 40
     env:
       SDK: 1.4.370.0
