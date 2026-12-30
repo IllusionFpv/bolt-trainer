@@ -6,7 +6,7 @@ name: Mac
 
 on:
   push:
-    branches: [mac]
+    branches: [mac, modules]
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 

@@ -31,6 +31,13 @@ signed, so Windows may warn you the first time. Start with `bolt bench`, which t
 **Linux:** `bolt-linux-x64.zip`, from the same page. Unzip it and run `./bolt` from a terminal. It needs an x86-64 processor with
 AVX2, glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36...) and a graphics driver with Vulkan (`libvulkan.so.1`).
 
+**Mac, to be tried:** so far it has trained only on GitHub's virtual Macs, so neither the speed on a real one nor every driver is known.
+It is not in the releases yet: `bolt-macos-arm64.zip` is in the artifacts of the
+[Mac workflow](https://github.com/IllusionFpv/bolt-trainer/actions/workflows/mac.yml) (you need to be signed in to GitHub). It needs an
+Apple processor (not Intel) and macOS 13.3 or later. The Vulkan drivers are inside: KosmicKrisp, with macOS 26, or else MoltenVK. The
+program is not signed by Apple and macOS blocks it: after unzipping, run `xattr -dr com.apple.quarantine bolt` once in the folder that
+contains `bolt/`, then `cd bolt` and `./bolt bench`. `BOLT_VULKAN_DRIVER=moltenvk` in front of the command chooses the driver.
+
 ## From captures to a model
 
 Put in a folder `input.wav`, the signal you played through the pedal, and the captures, with the knobs in their names:
@@ -131,6 +138,8 @@ You need the Vulkan SDK. After cloning: `git submodule update --init --recursive
 - **Linux:** CMake, Ninja, clang or g++: `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build --target bolt`.
   For a program to give to others add `-DBOLT_PORTABLE=ON`, then `python3 package.py` makes the zip.
   If the SDK does not include the loader, point to the system one: `-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so.1`.
+- **Mac:** an Apple processor, Xcode 16 or later, CMake, Ninja and the Vulkan SDK with MoltenVK and KosmicKrisp, with `VULKAN_SDK` set. Same
+  commands as on Linux; `python3 package.py` puts the loader and the two drivers in the zip.
 
 `loudness_input.wav`, next to the program, is needed for the loudness metadata: move it together with the program. The sounds of the
 screen, `sound_best.wav`, `sound_finished.wav` and `sound_riff.wav`, are there too; you can put your own in their place.
