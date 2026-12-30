@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +20,7 @@
 #include <vector>
 
 #include "bolt_job.h"
+#include "numbers.h"
 
 namespace pnam
 {
@@ -208,8 +208,7 @@ private:
 
     static bool Numeric(const std::string& text, double& value)
     {
-        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-        return error == std::errc() && end == text.data() + text.size() && std::isfinite(value);
+        return ParseNumber(text, value) && std::isfinite(value);
     }
 
     // "drive-4.5", "mid-cut--3" (minus three), "mode-fat"; the name keeps its own dashes

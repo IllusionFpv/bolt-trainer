@@ -15,6 +15,7 @@
 
 #include "job.h"
 #include "modules.h"
+#include "numbers.h"
 
 namespace pnam
 {
@@ -159,7 +160,7 @@ inline double Compact(float value)
     char text[32];
     const auto end = std::to_chars(text, text + sizeof text, value).ptr;
     double result = 0;
-    std::from_chars(text, end, result);
+    ParseNumber(std::string(text, end), result);
     return result;
 }
 
