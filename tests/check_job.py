@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 RATE = 48000
@@ -1015,6 +1016,55 @@ def occupied(exe, test, folder, job) -> None:
     command.unlink(missing_ok=True)
 
 
+def held(exe, test) -> None:
+    """Another program that keeps opening the files: on Windows a file held open cannot be replaced."""
+    def one(name):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, over = Path(tmp) / "job", threading.Event()
+            (folder / "job.json").write_text(json.dumps(make_job(folder)), "utf-8")
+
+            def hold():
+                while not over.is_set():
+                    try:
+                        with open(folder / name, "rb"):
+                            time.sleep(0.03)
+                    except OSError:
+                        pass
+                    time.sleep(0.01)
+            thread = threading.Thread(target=hold)
+            thread.start()
+            try:
+                r = run(exe, "train", folder)
+            finally:
+                over.set()
+                thread.join()
+            p = json.loads((folder / "progress.json").read_text("utf-8"))
+            return r.returncode == 0 and p.get("status") == "completed" and p.get("completed_epoch") == 2, (r.returncode, r.stderr[-300:], p.get("status"))
+
+    names = ("progress.json", "checkpoint.bin", "model.pnam")
+    with ThreadPoolExecutor(len(names)) as pool:
+        for name, (good, detail) in zip(names, pool.map(one, names)):
+            test(f"{name} held open now and then", good, detail)
+
+
+def landing(exe, test) -> None:
+    """With the rocket along the epochs the screen stays until the pedal is on; without it, or on a job already finished, it closes at once."""
+    def after(rocket, *more):    # seconds from the last word in progress.json to the end of the program
+        ends = () if os.name == "nt" else os.openpty()
+        r = subprocess.run([exe, "train", str(folder), *more], stdin=ends[1] if ends else subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE, timeout=600, env={**os.environ, "PNAM_SCREEN": "1", "PNAM_SIXEL": "0", "PNAM_ROCKET": rocket, "PNAM_SOUND": "0"})
+        seconds = time.time() - (folder / "progress.json").stat().st_mtime
+        for end in ends:
+            os.close(end)
+        return seconds if r.returncode == 0 else -1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / "job"
+        (folder / "job.json").write_text(json.dumps(make_job(folder)), "utf-8")
+        plain, rocket, finished = after("0"), after("1", "--epochs", "3"), after("1", "--epochs", "3")
+    test("the screen waits for the pedal only with the rocket", 0 <= plain < 3 and 5 < rocket < 15 and 0 <= finished < 3, (plain, rocket, finished))
+
+
 def training(exe, short=False) -> Tests:
     test = Tests(live=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -1042,6 +1092,8 @@ def training(exe, short=False) -> Tests:
         shown = watch(exe, folder, until=b"spectral convergence", size="120x50", info="1")
         test("info: the recipe", all(w in shown for w in (f"uniform weights: {uniform}", "batch: 4", "learning rate: ", "hypernetwork: ", "rank: ",
              "weight decay: ", "loss: ")), shown[-1500:])
+        held(exe, test)
+        landing(exe, test)
         if short:
             return test
         best = p["best_esr"]

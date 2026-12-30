@@ -98,7 +98,7 @@ A static model has no knobs and no hypernetwork: `knobs` becomes `sound`, the sa
 | ![The knobs view](docs/images/knobs.gif) | ![The net view](docs/images/net.gif) |
 
 With `r` the rocket flies along the epochs. At the end the black hole swallows it, and a pedal comes out (here the last epochs go by faster
-than they did):
+than they did). `bolt train` closes about 6 seconds later, when the pedal is on; `q` closes it at once. The model is already saved:
 
 ![The end of a training: the rocket falls into the black hole and a pedal comes out](docs/images/finish.gif)
 
@@ -117,7 +117,7 @@ drawn with characters. When the output goes to a file, plain lines are printed i
 `PNAM_SIXEL=0/1` chooses characters or images, `PNAM_VIEW=0..4` sets the starting view, `PNAM_INFO=1` opens the info (`i`: card, precision, recipe),
 `PNAM_ROCKET=1` starts with the rocket along the epochs, `PNAM_SOUND=1` with the sounds on. A new best is only heard if it is at least
 5% better than the last one heard, and at most every 20 seconds. With the sounds on, `bolt train` closes about
-5 seconds after the end, when the riff is over. On Linux the sounds need `paplay`, `pw-play` or `aplay`.
+5 seconds after the end, or 8 with the rocket along the epochs, when the riff is over. On Linux the sounds need `paplay`, `pw-play` or `aplay`.
 
 ## Building
 
